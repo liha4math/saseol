@@ -84,5 +84,6 @@
 **완료**
 - 변경 파일: scripts/sources.mjs·collect.mjs(새, 추가 패키지 없음: Node 20 fetch·crypto + Firestore REST), .github/workflows/collect.yml(새), js/api.js·teacher.js(새 후보 탭, 가져오기→입력창 채움), firestore.rules(candidates), tests/(collector·ui·rules·mock), README, DATA_MODEL, AGENTS, TEST_PLAN
 - 확인한 것: `npm test` 29/29 (파서 8개: 흉내 낸 페이지), `python3 tests/ui_test.py` 88/88 (후보 표시·필터·가져오기 채움·imported 표시·숨기기·30일 지난 후보 숨기기·이미 있는 글 표시)
-- 확인하지 못한 것: **실제 출처 페이지 구조와 파서가 맞는지**(작업 환경에서 외부 사이트 접속 불가 → Actions 시험 실행으로 확인 필요), Firestore REST 쓰기(서비스 계정 미설정), 규칙 실행 테스트
+- GitHub Actions 시험 실행(dry_run) 3회: 실제 페이지에서 전자신문 13건(최근 21일 13), 중국 교육부 7건(3), The Conversation 25건(11), OECD 10건(2) 수집 확인. 전자신문은 1·2회차에 GitHub 서버에서 접속 시간 초과(UND_ERR_CONNECT_TIMEOUT) → 구글 뉴스 RSS 대체 경로 추가, 3회차는 직접 접속 성공
+- 확인하지 못한 것: Firestore REST 쓰기(서비스 계정 미설정), 구글 뉴스 대체 경로의 실제 응답(3회차엔 직접 접속이 돼서 쓰이지 않음), 규칙 실행 테스트
 - 남은 위험: 출처 사이트 구조 변경 시 0건, 중국 사이트가 해외(GitHub 서버)에서 막힐 수 있음
