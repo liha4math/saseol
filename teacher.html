@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
+  <title>교사 화면 · 사설 읽기</title>
+  <link rel="stylesheet" href="css/style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "firebase/app": "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js",
+        "firebase/auth": "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js",
+        "firebase/firestore": "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js"
+      }
+    }
+  </script>
+  <script type="module" src="js/teacher.js"></script>
+</head>
+<body class="teacher">
+  <header class="topbar">
+    <a class="brand" href="teacher.html">
+      <span class="brand-mark" aria-hidden="true">¶</span>
+      <span>사설 읽기 · 교사</span>
+    </a>
+    <div id="who" class="who"></div>
+  </header>
+  <main id="app" class="container wide">
+    <p class="muted center pad">불러오는 중…</p>
+  </main>
+</body>
+</html>

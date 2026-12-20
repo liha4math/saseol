@@ -1,0 +1,170 @@
+// 순수 함수 단위 테스트: node --test tests/
+import test from "node:test";
+import assert from "node:assert/strict";
+import { normalizeBody, paragraphs, addHighlight, validHighlights, segments, MAX_HIGHLIGHTS } from "../js/highlight.js";
+import { csvCell, toCsv, safeFileName } from "../js/csv.js";
+
+const body = normalizeBody("  첫 문단입니다. 주장이 있다.\r\n\r\n둘째 문단, 근거가 있다.\n셋째.  ");
+
+test("normalizeBody: CRLF 통일과 앞뒤 공백 제거", () => {
+  assert.equal(body, "첫 문단입니다. 주장이 있다.\n\n둘째 문단, 근거가 있다.\n셋째.");
+});
+
+test("paragraphs: 빈 줄은 건너뛰고 위치는 본문 기준", () => {
+  const ps = paragraphs(body);
+  assert.equal(ps.length, 3);
+  for (const p of ps) assert.equal(body.slice(p.start, p.end), p.text);
+});
+
+test("addHighlight: 앞뒤 공백을 잘라 저장", () => {
+  const s = body.indexOf("주장");
+  const r = addHighlight([], { start: s - 1, end: s + 7, type: "claim" }, body);
+  assert.ok(r.ok);
+  assert.equal(r.list[0].text, body.slice(r.list[0].start, r.list[0].end));
+  assert.ok(!/^\s|\s$/.test(r.list[0].text));
+});
+
+test("addHighlight: 겹치면 거부, 빈 선택 거부, 잘못된 종류 거부", () => {
+  const r1 = addHighlight([], { start: 0, end: 5, type: "claim" }, body);
+  assert.ok(r1.ok);
+  assert.equal(addHighlight(r1.list, { start: 3, end: 8, type: "evidence" }, body).ok, false);
+  assert.equal(addHighlight([], { start: 4, end: 4, type: "claim" }, body).ok, false);
+  assert.equal(addHighlight([], { start: 0, end: 5, type: "hack" }, body).ok, false);
+});
+
+test("addHighlight: 거꾸로 선택(끝→처음)도 처리, 범위 밖은 잘라냄", () => {
+  const r = addHighlight([], { start: 9999, end: body.length - 3, type: "evidence" }, body);
+  assert.ok(r.ok);
+  assert.equal(r.list[0].end, body.length);
+});
+
+test("addHighlight: 최대 개수 제한", () => {
+  const long = "가나 ".repeat(200);
+  let list = [];
+  for (let i = 0; i < MAX_HIGHLIGHTS; i++) list = addHighlight(list, { start: i * 3, end: i * 3 + 2, type: "claim" }, long).list;
+  assert.equal(list.length, MAX_HIGHLIGHTS);
+  assert.equal(addHighlight(list, { start: 300, end: 302, type: "claim" }, long).ok, false);
+});
+
+test("validHighlights: 본문과 다른 표시·이상한 값은 버린다", () => {
+  const good = { start: 0, end: 3, type: "claim", text: body.slice(0, 3) };
+  const out = validHighlights([good, { ...good, text: "다른글" }, null, { start: "0", end: 3, type: "claim", text: "x" }, { start: 0, end: 99999, type: "claim", text: "" }], body);
+  assert.deepEqual(out, [good]);
+  assert.deepEqual(validHighlights(undefined, body), []);
+});
+
+test("segments: 여러 문단에 걸친 표시를 문단별로 잘라 이어붙이면 원문과 같다", () => {
+  const start = body.indexOf("있다.") ;
+  const end = body.indexOf("근거") + 2;
+  const list = addHighlight([], { start, end, type: "claim" }, body).list;
+  for (const p of paragraphs(body)) {
+    const segs = segments(p.start, p.end, list);
+    assert.equal(segs.map((s) => body.slice(s.start, s.end)).join(""), p.text);
+  }
+  const p2 = paragraphs(body)[1];
+  assert.ok(segments(p2.start, p2.end, list).some((s) => s.type === "claim"));
+});
+
+test("csvCell: 따옴표·쉼표·줄바꿈 감싸기, 수식 주입 방지", () => {
+  assert.equal(csvCell('a,"b"'), '"a,""b"""');
+  assert.equal(csvCell("줄\n바꿈"), '"줄\n바꿈"');
+  assert.equal(csvCell("=HYPERLINK(1)"), "'=HYPERLINK(1)");
+  assert.equal(csvCell("-1"), "'-1");
+  assert.equal(csvCell(null), "");
+  assert.equal(csvCell(3), "3");
+});
+
+test("toCsv: BOM과 CRLF", () => {
+  const s = toCsv(["a", "b"], [[1, "가"]]);
+  assert.ok(s.startsWith("\uFEFF"));
+  assert.equal(s, "\uFEFFa,b\r\n1,가");
+});
+
+test("safeFileName: 금지 문자 제거", () => {
+  assert.equal(safeFileName('기후 "위기" & 우리/1-3'), "기후 위기  우리1-3".replace(/\s+/g, " "));
+  assert.equal(safeFileName(""), "export");
+});
+
+/* ───────── 보관함(archive.js) ───────── */
+import {
+  isValidDateStr, dateStr, fmtDay, fmtMonth, withDefaults, groupByDay,
+  buildArchiveIndex, sameIndex, indexYears, filterEditorials,
+} from "../js/archive.js";
+
+test("isValidDateStr: 형식과 실제 날짜 모두 확인", () => {
+  assert.ok(isValidDateStr("2026-12-18"));
+  assert.ok(isValidDateStr("2024-02-29"));
+  assert.equal(isValidDateStr("2026-02-29"), false);
+  assert.equal(isValidDateStr("2026-13-01"), false);
+  assert.equal(isValidDateStr("2026-1-01"), false);
+  assert.equal(isValidDateStr(""), false);
+  assert.equal(isValidDateStr(undefined), false);
+});
+
+test("dateStr·fmtDay·fmtMonth", () => {
+  assert.equal(dateStr(new Date(2026, 11, 5)), "2026-12-05");
+  assert.equal(dateStr(new Date("x")), "");
+  assert.equal(fmtDay("2026-12-18"), "2026년 12월 18일 (금)");
+  assert.equal(fmtDay("bad"), "날짜 없음");
+  assert.equal(fmtMonth("2026-03"), "2026년 3월");
+});
+
+test("withDefaults: 예전 사설(새 항목 없음)은 국내·발췌·등록일로 보여준다", () => {
+  const old = withDefaults({ id: "a", title: "t", body: "b", createdAt: new Date(2026, 10, 3) });
+  assert.equal(old.region, "domestic");
+  assert.equal(old.origLang, "ko");
+  assert.equal(old.bodyKind, "excerpt");
+  assert.equal(old.day, "2026-11-03");
+  assert.equal(old.dateMissing, true);
+  assert.deepEqual(old.classes, []);
+  const cn = withDefaults({ region: "china", publishedOn: "2026-04-10", bodyKind: "hack" });
+  assert.equal(cn.origLang, "etc");
+  assert.equal(cn.bodyKind, "excerpt");
+  assert.equal(cn.day, "2026-04-10");
+  assert.equal(cn.dateMissing, false);
+  assert.equal(withDefaults({ region: "mars" }).region, "domestic");
+});
+
+test("groupByDay: 최신 날짜 먼저, 같은 날 여러 편", () => {
+  const g = groupByDay([
+    { day: "2026-12-01", title: "나" },
+    { day: "2026-12-18", title: "가" },
+    { day: "2026-12-01", title: "가" },
+  ]);
+  assert.deepEqual(g.map((x) => x.day), ["2026-12-18", "2026-12-01"]);
+  assert.deepEqual(g[1].items.map((x) => x.title), ["가", "나"]);
+});
+
+test("buildArchiveIndex: 공개 + 게재일 있는 사설만 월별로 센다", () => {
+  const m = buildArchiveIndex([
+    { published: true, publishedOn: "2026-12-01" },
+    { published: true, publishedOn: "2026-12-18" },
+    { published: true, publishedOn: "2025-03-02" },
+    { published: false, publishedOn: "2026-12-05" },
+    { published: true },
+  ]);
+  assert.deepEqual(m, { "2026-12": 2, "2025-03": 1 });
+  assert.ok(sameIndex(m, { "2025-03": 1, "2026-12": 2 }));
+  assert.equal(sameIndex(m, { "2026-12": 2 }), false);
+  assert.equal(sameIndex({}, {}), true);
+});
+
+test("indexYears: 연도·월 최신순, 잘못된 키는 무시", () => {
+  const y = indexYears({ "2025-03": 1, "2026-12": 2, "2026-01": 4, junk: 3, "2026-02": 0 });
+  assert.deepEqual(y.map((x) => x.year), ["2026", "2025"]);
+  assert.deepEqual(y[0].months.map((x) => x.month), ["2026-12", "2026-01"]);
+  assert.equal(y[0].total, 6);
+  assert.deepEqual(indexYears(undefined), []);
+});
+
+test("filterEditorials: 구분과 여러 검색어(모두 포함)", () => {
+  const list = [
+    { title: "AI 교육 확대", region: "china", body: "인공지능", source: "교육부" },
+    { title: "전력망", region: "domestic", body: "AI 데이터센터", source: "전자신문" },
+  ];
+  assert.equal(filterEditorials(list, { region: "china" }).length, 1);
+  assert.equal(filterEditorials(list, { q: "ai" }).length, 2);
+  assert.equal(filterEditorials(list, { q: "ai 전자신문" }).length, 1);
+  assert.equal(filterEditorials(list, { region: "overseas" }).length, 0);
+  assert.equal(filterEditorials(list).length, 2);
+});

@@ -1,0 +1,773 @@
+// 교사 화면: 사설 관리 / 가입 승인 / 제출물·피드백·CSV·댓글 관리
+import * as api from "./api.js";
+import { $, $$, esc, safeUrl, toast, friendlyError, fmtDate, fmtDateFull, STANCE, busy } from "./ui.js";
+import { HL_TYPES, normalizeBody, paragraphs, validHighlights, segments } from "./highlight.js";
+import { toCsv, safeFileName } from "./csv.js";
+import {
+  REGIONS,
+  LANGS,
+  BODY_KINDS,
+  LICENSE_PRESETS,
+  withDefaults,
+  buildArchiveIndex,
+  sameIndex,
+  filterEditorials,
+  isValidDateStr,
+  dateStr,
+} from "./archive.js";
+
+const app = $("#app");
+const who = $("#who");
+
+const state = {
+  user: null,
+  tab: "editorials",
+  users: [],
+  editorials: [],
+  counts: new Map(),
+  token: 0,
+};
+
+const CLASS_RE = /^[1-3]-([1-9]|1[0-9]|20)$/;
+
+if (!api.isConfigured) {
+  app.innerHTML = `
+    <section class="card narrow">
+      <h1>Firebase 설정이 필요해요</h1>
+      <p><code>js/config.js</code>에 Firebase 웹 앱 설정값을 넣어 주세요. 자세한 순서는 README.md에 있어요.</p>
+    </section>`;
+} else {
+  api.onAuth(async (user) => {
+    state.user = user;
+    if (!user || user.isAnonymous) return renderLogin(user);
+    who.innerHTML = `<span>${esc(user.email || "")}</span> <button class="btn small ghost" id="logout">로그아웃</button>`;
+    $("#logout").onclick = () => api.signOut();
+    let ok = false;
+    try {
+      ok = await api.checkTeacher();
+    } catch (e) {
+      app.innerHTML = `<section class="card narrow"><p class="error">${esc(friendlyError(e, "checkTeacher"))}</p></section>`;
+      return;
+    }
+    if (!ok) return renderNotTeacher(user);
+    renderShell();
+  });
+}
+
+function renderLogin(user) {
+  who.innerHTML = "";
+  app.innerHTML = `
+    <section class="card narrow center">
+      <h1>교사 로그인</h1>
+      ${user?.isAnonymous ? `<p class="notice">이 브라우저는 학생으로 로그인되어 있어요. 교사로 로그인하면 학생 로그인은 풀려요.</p>` : ""}
+      <button class="btn primary big" id="login">Google 계정으로 로그인</button>
+    </section>`;
+  $("#login").onclick = (ev) =>
+    busy(ev.currentTarget, async () => {
+      try {
+        await api.signInTeacher();
+      } catch (e) {
+        toast(friendlyError(e, "signInTeacher"), "error");
+      }
+    });
+}
+
+function renderNotTeacher(user) {
+  app.innerHTML = `
+    <section class="card narrow">
+      <h1>교사 등록이 필요해요</h1>
+      <p>이 계정은 아직 교사로 등록되지 않았어요. 처음 한 번만 Firebase 콘솔에서 등록하면 돼요.</p>
+      <ol>
+        <li>Firebase 콘솔 → Firestore Database → 데이터</li>
+        <li><code>teachers</code> 컬렉션을 만들고(없으면), 문서 ID에 아래 UID를 붙여 넣어요</li>
+        <li>필드는 아무거나 하나 (예: <code>name</code> = 본인 이름)</li>
+        <li>이 페이지를 새로고침해요</li>
+      </ol>
+      <p>내 UID: <code class="uid" id="myUid">${esc(user.uid)}</code> <button class="btn small" id="copyUid">복사</button></p>
+    </section>`;
+  $("#copyUid").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(user.uid);
+      toast("복사했어요.");
+    } catch {
+      toast("복사하지 못했어요. 직접 선택해서 복사해 주세요.", "error");
+    }
+  };
+}
+
+/* ───────── 틀 ───────── */
+
+function renderShell() {
+  app.innerHTML = `
+    <nav class="tabs" role="tablist">
+      <button role="tab" data-tab="editorials">사설 관리</button>
+      <button role="tab" data-tab="users">가입 승인 <span id="pendingBadge" class="badge" hidden></span></button>
+      <button role="tab" data-tab="subs">제출물·피드백</button>
+    </nav>
+    <div id="tabBody"></div>`;
+  $$(".tabs button").forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
+  showTab(state.tab);
+  refreshPendingBadge();
+}
+
+async function refreshPendingBadge() {
+  try {
+    state.users = await api.listUsers();
+  } catch {
+    return;
+  }
+  const n = state.users.filter((u) => u.status === "pending").length;
+  const b = $("#pendingBadge");
+  if (b) {
+    b.hidden = n === 0;
+    b.textContent = n;
+  }
+}
+
+function showTab(tab) {
+  state.tab = tab;
+  $$(".tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === tab ? "true" : "false"));
+  if (tab === "editorials") renderEditorials();
+  if (tab === "users") renderUsers();
+  if (tab === "subs") renderSubs();
+}
+
+/* ───────── 사설 관리 ───────── */
+
+function byDayDesc(a, b) {
+  if (a.day !== b.day) return a.day < b.day ? 1 : -1;
+  return (b.createdAt?.getTime?.() ?? 0) - (a.createdAt?.getTime?.() ?? 0);
+}
+
+async function loadEditorials() {
+  const raw = await api.listAllEditorials();
+  state.editorials = raw.map(withDefaults).sort(byDayDesc);
+  const counts = await Promise.all(state.editorials.map((e) => api.countSubmissions(e.id).catch(() => null)));
+  state.counts = new Map(state.editorials.map((e, i) => [e.id, counts[i]]));
+  await syncArchiveIndex(raw);
+}
+
+/** 학생 보관함의 연·월 목록(색인)을 실제 사설과 맞춘다. 달라졌을 때만 쓴다. */
+async function syncArchiveIndex(raw) {
+  const months = buildArchiveIndex(raw);
+  try {
+    const cur = await api.getArchiveIndex();
+    if (!sameIndex(cur, months)) await api.saveArchiveIndex(months);
+    state.indexError = null;
+  } catch (e) {
+    state.indexError = friendlyError(e, "syncArchiveIndex");
+  }
+}
+
+async function renderEditorials() {
+  const token = ++state.token;
+  const box = $("#tabBody");
+  box.innerHTML = `<p class="muted">불러오는 중…</p>`;
+  try {
+    await loadEditorials();
+    if (!state.users.length) state.users = await api.listUsers().catch(() => []); // 활동 반 후보용
+  } catch (e) {
+    if (token === state.token) box.innerHTML = `<p class="error">${esc(friendlyError(e, "listAllEditorials"))}</p>`;
+    return;
+  }
+  if (token !== state.token) return;
+  const now = Date.now();
+  const missing = state.editorials.filter((e) => e.dateMissing);
+  box.innerHTML = `
+    <div class="bar"><h2>사설 보관함 관리</h2><button class="btn primary" id="newEd">+ 새 사설 올리기</button></div>
+    ${state.indexError ? `<p class="notice">학생 보관함 목록을 갱신하지 못했어요: ${esc(state.indexError)}</p>` : ""}
+    ${
+      missing.length
+        ? `<p class="notice">게재일이 없는 예전 사설이 ${missing.length}편 있어요. 학생 보관함(최신·연월)에 나오지 않아요.
+            <button class="btn small" id="fillDates">등록일로 게재일 채우기</button></p>`
+        : ""
+    }
+    <div class="filter-bar"><input type="search" id="tq" placeholder="제목·출처·세트 검색" aria-label="사설 검색" /></div>
+    <div id="edTable"></div>`;
+
+  const draw = (q = "") => {
+    const list = filterEditorials(state.editorials, { q });
+    $("#edTable").innerHTML = list.length
+      ? `<table class="table">
+      <thead><tr><th>게재일</th><th>구분</th><th>제목</th><th>보관함</th><th>활동 반</th><th>마감</th><th>제출</th><th></th></tr></thead>
+      <tbody>
+        ${list
+          .map((e) => {
+            const c = state.counts.get(e.id);
+            const closed = e.dueAt && e.dueAt.getTime() <= now;
+            return `<tr>
+            <td class="nowrap">${esc(e.day)}${e.dateMissing ? ` <span class="tag warn" title="등록일 기준">?</span>` : ""}</td>
+            <td><span class="tag region-${e.region}">${REGIONS[e.region]}</span></td>
+            <td><b>${esc(e.title)}</b><div class="muted small">${esc([e.source, e.author].filter(Boolean).join(" · "))}${
+              e.setName ? ` · 세트 「${esc(e.setName)}」` : ""
+            }</div></td>
+            <td>${e.published ? `<span class="tag ok">공개</span>` : `<span class="tag muted">비공개</span>`}</td>
+            <td>${esc(e.classes.join(", ")) || `<span class="muted">읽기만</span>`}</td>
+            <td>${e.dueAt ? `${esc(fmtDate(e.dueAt))}${closed ? ` <span class="tag muted">마감</span>` : ""}` : "없음"}</td>
+            <td>${c == null ? "?" : c}</td>
+            <td class="nowrap"><button class="btn small" data-edit="${esc(e.id)}">수정</button>
+              <button class="btn small ghost" data-subs="${esc(e.id)}">제출물</button></td>
+          </tr>`;
+          })
+          .join("")}
+      </tbody></table>`
+      : `<p class="empty">${state.editorials.length ? "검색 결과가 없어요." : "아직 올린 사설이 없어요."}</p>`;
+  };
+  draw();
+  $("#tq").oninput = (ev) => draw(ev.target.value.trim());
+  $("#newEd").onclick = () => renderEditorialForm(null);
+  $("#fillDates")?.addEventListener("click", (ev) => fillMissingDates(ev.currentTarget, missing));
+  box.onclick = (ev) => {
+    const ed = ev.target.closest("[data-edit]");
+    if (ed) renderEditorialForm(state.editorials.find((e) => e.id === ed.dataset.edit));
+    const sb = ev.target.closest("[data-subs]");
+    if (sb) {
+      state.subsEid = sb.dataset.subs;
+      showTab("subs");
+    }
+  };
+}
+
+/** 게재일이 없는 예전 사설에 등록일을 게재일로 넣는다. 목록을 보여주고 확인받는다. */
+async function fillMissingDates(btn, missing) {
+  const lines = missing.map((e) => `${e.day}  ${e.title}`).join("\n");
+  if (!confirm(`아래 ${missing.length}편의 게재일을 등록일로 채울까요? 나중에 사설마다 고칠 수 있어요.\n\n${lines}`)) return;
+  await busy(btn, async () => {
+    let fail = 0;
+    for (const e of missing) {
+      try {
+        await api.setPublishedOn(e.id, e.day);
+      } catch (er) {
+        fail++;
+        console.error("setPublishedOn", e.id, er);
+      }
+    }
+    toast(fail ? `${missing.length - fail}편 채움, ${fail}편 실패` : `${missing.length}편의 게재일을 채웠어요.`, fail ? "error" : "ok");
+    renderEditorials();
+  });
+}
+
+function toLocalInput(d) {
+  if (!(d instanceof Date)) return "";
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function knownClasses() {
+  const set = new Set(state.users.filter((u) => u.status === "approved").map((u) => u.classKey));
+  return [...set].sort((a, b) => a.localeCompare(b, "ko", { numeric: true }));
+}
+
+const DEFAULT_LANG = { domestic: "ko", china: "zh", overseas: "en" };
+
+function options(map, selected) {
+  return Object.entries(map)
+    .map(([k, t]) => `<option value="${k}" ${k === selected ? "selected" : ""}>${t}</option>`)
+    .join("");
+}
+
+function renderEditorialForm(e) {
+  const box = $("#tabBody");
+  const count = e ? state.counts.get(e.id) : 0;
+  const bodyLocked = !!e && count !== 0; // 제출물이 있으면(또는 개수를 모르면) 본문을 잠근다
+  const classes = new Set(e?.classes || []);
+  const known = knownClasses();
+  const sets = [...new Set(state.editorials.map((x) => x.setName).filter(Boolean))].sort();
+  const region = e?.region || "domestic";
+  box.innerHTML = `
+    <div class="bar"><h2>${e ? "사설 수정" : "새 사설"}</h2><button class="btn ghost" id="back">← 목록</button></div>
+    <form id="edForm" class="card form" novalidate>
+      <label>제목 <span class="muted small">(해외 글은 한국어 제목)</span><input name="title" maxlength="200" required value="${esc(e?.title || "")}" /></label>
+      <div class="row3">
+        <label>게재일 <span class="muted small">(신문에 실린 날)</span>
+          <input name="publishedOn" type="date" required value="${esc(e ? e.day : dateStr(new Date()))}" /></label>
+        <label>구분 <select name="region">${options(REGIONS, region)}</select></label>
+        <label>원문 언어 <select name="origLang">${options(LANGS, e?.origLang || DEFAULT_LANG[region])}</select></label>
+      </div>
+      ${e?.dateMissing ? `<p class="notice small">게재일이 없어 등록일을 넣어 두었어요. 실제 게재일로 고쳐 주세요.</p>` : ""}
+      <div class="row3">
+        <label>출처(매체) <input name="source" maxlength="200" placeholder="예: 전자신문" value="${esc(e?.source || "")}" /></label>
+        <label>필자 <span class="muted small">(선택)</span><input name="author" maxlength="100" value="${esc(e?.author || "")}" /></label>
+        <label>원문 링크 <span class="muted small">(선택)</span><input name="sourceUrl" type="url" maxlength="500" placeholder="https://" value="${esc(e?.sourceUrl || "")}" /></label>
+      </div>
+      <div class="row3">
+        <label>본문 종류 <select name="bodyKind">${options(BODY_KINDS, e?.bodyKind || "excerpt")}</select></label>
+        <label>이용 근거 <input name="license" maxlength="100" list="licenseList" value="${esc(e?.license || LICENSE_PRESETS[0])}" />
+          <datalist id="licenseList">${LICENSE_PRESETS.map((l) => `<option value="${esc(l)}"></option>`).join("")}</datalist></label>
+        <label>비교 세트 <span class="muted small">(선택)</span><input name="setName" maxlength="60" list="setList" placeholder="예: AI와 배움" value="${esc(e?.setName || "")}" />
+          <datalist id="setList">${sets.map((s) => `<option value="${esc(s)}"></option>`).join("")}</datalist></label>
+      </div>
+      <label class="check full-confirm" hidden><input type="checkbox" name="fullOk" /> 저작권 보호 대상이 아닌 자료(정부 문서·공개 라이선스 등)라서 전문을 올려요.</label>
+      <label>학생에게 보이는 본문 <span class="muted small">(한국어. 해외 글은 번역·요약문)</span>
+        ${bodyLocked ? `<span class="notice small">학생 제출물이 있어서 본문을 바꿀 수 없어요. 바꾸면 학생들이 표시한 위치가 어긋나요. 고친 본문은 새 사설로 올려 주세요.</span>` : `<span class="muted small">문단은 줄바꿈으로 나눠요. 30,000자까지.</span>`}
+        <textarea name="body" rows="14" maxlength="30000" ${bodyLocked ? "readonly" : ""}>${esc(e?.body || "")}</textarea>
+      </label>
+      <label>원문 병기 <span class="muted small">(선택. 중국어·영어 원문 발췌. 학생은 ‘원문 보기’로 읽기만 해요)</span>
+        <textarea name="original" rows="6" maxlength="30000">${esc(e?.original || "")}</textarea>
+      </label>
+      <fieldset>
+        <legend>활동 배정 반 <span class="muted small">(답안 쓰기·친구 글·댓글)</span></legend>
+        <div class="chips">
+          ${known.map((k) => `<label class="chip"><input type="checkbox" name="cls" value="${esc(k)}" ${classes.has(k) ? "checked" : ""}/> ${esc(k)}</label>`).join("") || `<span class="muted small">승인된 학생이 있는 반이 여기에 나와요.</span>`}
+        </div>
+        <label class="small">직접 입력 <span class="muted">(학년-반, 쉼표로 구분. 예: 1-3, 1-4)</span>
+          <input name="extra" value="${esc([...classes].filter((c) => !known.includes(c)).join(", "))}" />
+        </label>
+        <p class="muted small">반을 고르지 않으면 보관함에서 읽기만 할 수 있어요.</p>
+      </fieldset>
+      <div class="row2">
+        <label>마감 <span class="muted small">(비우면 마감 없음)</span><input name="dueAt" type="datetime-local" value="${toLocalInput(e?.dueAt)}" /></label>
+        <label class="check"><input type="checkbox" name="published" ${e?.published ? "checked" : ""}/> 보관함에 공개 (승인된 학생 모두 읽기)</label>
+      </div>
+      <p class="muted small">본문은 로그인·승인된 학생에게만 보이고, 학생 화면에는 출처·경고 문구가 붙고 복사가 막혀요. 저작권 이용 기준은 학교 지침을 확인해 주세요.</p>
+      <p class="error" id="edErr" role="alert"></p>
+      <div class="actions">
+        <button class="btn primary" type="submit">저장</button>
+        ${e ? `<button class="btn danger ghost" type="button" id="delEd">삭제</button>` : ""}
+      </div>
+    </form>`;
+  $("#back").onclick = renderEditorials;
+
+  const form = $("#edForm");
+  // 구분을 바꾸면 원문 언어 기본값도 따라 바꾼다 (직접 고친 값은 그대로)
+  let lastRegion = region;
+  form.region.onchange = () => {
+    if (form.origLang.value === DEFAULT_LANG[lastRegion]) form.origLang.value = DEFAULT_LANG[form.region.value];
+    lastRegion = form.region.value;
+  };
+  const syncFull = () => ($(".full-confirm").hidden = form.bodyKind.value !== "full");
+  form.bodyKind.onchange = syncFull;
+  syncFull();
+
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = new FormData(form);
+    const extra = String(f.get("extra") || "")
+      .split(/[,\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const badClass = extra.filter((c) => !CLASS_RE.test(c));
+    const cls = [...new Set([...f.getAll("cls").map(String), ...extra])].sort((a, b) =>
+      a.localeCompare(b, "ko", { numeric: true })
+    );
+    const dueRaw = String(f.get("dueAt") || "");
+    const dueAt = dueRaw ? new Date(dueRaw) : null;
+    const str = (k) => String(f.get(k) || "").trim();
+    const d = {
+      title: str("title"),
+      source: str("source"),
+      sourceUrl: str("sourceUrl"),
+      body: bodyLocked ? e.body : normalizeBody(f.get("body")),
+      classes: cls,
+      published: f.get("published") === "on",
+      dueAt,
+      publishedOn: str("publishedOn"),
+      region: str("region"),
+      origLang: str("origLang"),
+      bodyKind: str("bodyKind"),
+      original: normalizeBody(f.get("original")),
+      author: str("author"),
+      license: str("license"),
+      setName: str("setName"),
+    };
+    const err = [];
+    if (!d.title) err.push("제목을 입력해 주세요.");
+    if (!isValidDateStr(d.publishedOn)) err.push("게재일을 입력해 주세요.");
+    if (!d.body) err.push("본문을 입력해 주세요.");
+    if (d.sourceUrl && !safeUrl(d.sourceUrl)) err.push("원문 링크는 http:// 또는 https:// 로 시작해야 해요.");
+    if (badClass.length) err.push(`반 형식이 올바르지 않아요: ${badClass.join(", ")} (예: 1-3)`);
+    if (dueAt && isNaN(dueAt)) err.push("마감 시각이 올바르지 않아요.");
+    if (d.bodyKind === "full" && f.get("fullOk") !== "on") err.push("전문을 올리려면 저작권 확인에 체크해 주세요.");
+    if (err.length) {
+      $("#edErr").textContent = err.join(" ");
+      return;
+    }
+    if (dueAt && dueAt.getTime() <= Date.now() && !confirm("마감 시각이 이미 지났어요. 학생들이 제출할 수 없게 돼요. 그래도 저장할까요?"))
+      return;
+    await busy(form.querySelector("[type=submit]"), async () => {
+      try {
+        if (e) await api.updateEditorial(e.id, d);
+        else await api.createEditorial(d);
+        toast("저장했어요.", "ok");
+        renderEditorials();
+      } catch (er) {
+        $("#edErr").textContent = friendlyError(er, "saveEditorial");
+      }
+    });
+  };
+
+  $("#delEd")?.addEventListener("click", async (ev) => {
+    const delBtn = ev.currentTarget; // await 뒤에는 currentTarget이 비므로 먼저 잡아 둔다
+    let n;
+    try {
+      n = await api.countSubmissions(e.id);
+    } catch (er) {
+      return toast(friendlyError(er, "countSubmissions"), "error");
+    }
+    if (n > 0) {
+      toast(`제출물이 ${n}개 있어 삭제할 수 없어요. 숨기려면 '보관함에 공개'를 끄세요.`, "error");
+      return;
+    }
+    if (!confirm(`「${e.title}」 사설을 삭제할까요? 되돌릴 수 없어요.`)) return;
+    await busy(delBtn, async () => {
+      try {
+        await api.deleteEditorial(e.id);
+        toast("삭제했어요.");
+        renderEditorials();
+      } catch (er) {
+        toast(friendlyError(er, "deleteEditorial"), "error");
+      }
+    });
+  });
+}
+
+/* ───────── 가입 승인 ───────── */
+
+async function renderUsers(filter = state.userFilter || "pending") {
+  state.userFilter = filter;
+  const token = ++state.token;
+  const box = $("#tabBody");
+  box.innerHTML = `<p class="muted">불러오는 중…</p>`;
+  try {
+    state.users = await api.listUsers();
+  } catch (e) {
+    if (token === state.token) box.innerHTML = `<p class="error">${esc(friendlyError(e, "listUsers"))}</p>`;
+    return;
+  }
+  if (token !== state.token) return;
+  refreshPendingBadgeFromState();
+
+  // 같은 반·번호로 신청한 계정이 여러 개면 표시 (다른 기기에서 다시 신청한 경우 등)
+  const dupKey = (u) => `${u.classKey}#${u.number}`;
+  const dupCount = new Map();
+  state.users.forEach((u) => dupCount.set(dupKey(u), (dupCount.get(dupKey(u)) || 0) + 1));
+
+  const list = state.users
+    .filter((u) => filter === "all" || u.status === filter)
+    .sort((a, b) => a.classKey.localeCompare(b.classKey, "ko", { numeric: true }) || a.number - b.number);
+  const pendingN = state.users.filter((u) => u.status === "pending").length;
+  const label = { pending: "대기", approved: "승인", suspended: "정지" };
+
+  box.innerHTML = `
+    <div class="bar">
+      <h2>가입 신청</h2>
+      <div class="seg" role="group" aria-label="상태 필터">
+        ${[
+          ["pending", `대기 ${pendingN}`],
+          ["approved", "승인"],
+          ["suspended", "정지"],
+          ["all", "전체"],
+        ]
+          .map(([k, t]) => `<button class="btn small ${filter === k ? "on" : "ghost"}" data-filter="${k}">${t}</button>`)
+          .join("")}
+      </div>
+    </div>
+    ${filter === "pending" && pendingN > 1 ? `<p><button class="btn small" id="approveAll">대기 중 ${pendingN}명 모두 승인</button></p>` : ""}
+    ${
+      list.length
+        ? `<table class="table">
+      <thead><tr><th>학년-반</th><th>번호</th><th>이름</th><th>학교</th><th>신청</th><th>상태</th><th></th></tr></thead>
+      <tbody>
+      ${list
+        .map(
+          (u) => `<tr>
+          <td>${esc(u.classKey)}</td><td>${esc(u.number)}</td>
+          <td><b>${esc(u.name)}</b>${dupCount.get(dupKey(u)) > 1 ? ` <span class="tag warn" title="같은 반·번호 신청이 여러 개예요">중복?</span>` : ""}</td>
+          <td>${esc(u.school)}</td><td class="small">${esc(fmtDate(u.createdAt))}</td>
+          <td><span class="tag ${u.status === "approved" ? "ok" : u.status === "suspended" ? "muted" : "warn"}">${label[u.status] || esc(u.status)}</span></td>
+          <td class="nowrap">
+            ${u.status !== "approved" ? `<button class="btn small primary" data-act="approved" data-uid="${esc(u.id)}">승인</button>` : ""}
+            ${u.status === "approved" ? `<button class="btn small ghost" data-act="suspended" data-uid="${esc(u.id)}">정지</button>` : ""}
+            <button class="btn small danger ghost" data-act="delete" data-uid="${esc(u.id)}">삭제</button>
+          </td></tr>`
+        )
+        .join("")}
+      </tbody></table>`
+        : `<p class="empty">해당하는 학생이 없어요.</p>`
+    }
+    <p class="muted small">삭제하면 그 학생은 다시 가입 신청을 해야 해요. 이미 제출한 답안은 남아 있어요.</p>`;
+
+  box.onclick = async (ev) => {
+    const fb = ev.target.closest("[data-filter]");
+    if (fb) return renderUsers(fb.dataset.filter);
+    const b = ev.target.closest("[data-act]");
+    if (b) {
+      const u = state.users.find((x) => x.id === b.dataset.uid);
+      if (!u) return;
+      const act = b.dataset.act;
+      if (act === "delete" && !confirm(`${u.classKey} ${u.number}번 ${u.name} 학생의 가입 정보를 삭제할까요?`)) return;
+      if (act === "suspended" && !confirm(`${u.name} 학생을 정지할까요? 사설을 볼 수 없게 돼요.`)) return;
+      await busy(b, async () => {
+        try {
+          if (act === "delete") await api.deleteUser(u.id);
+          else await api.setUserStatus(u.id, act);
+          renderUsers(filter);
+        } catch (e) {
+          toast(friendlyError(e, "setUserStatus"), "error");
+        }
+      });
+    }
+    if (ev.target.id === "approveAll") {
+      const pend = state.users.filter((u) => u.status === "pending");
+      if (!confirm(`대기 중인 ${pend.length}명을 모두 승인할까요?\n\n${pend.map((u) => `${u.classKey} ${u.number}번 ${u.name}`).join("\n")}`))
+        return;
+      await busy(ev.target, async () => {
+        let fail = 0;
+        for (const u of pend) {
+          try {
+            await api.setUserStatus(u.id, "approved");
+          } catch (e) {
+            fail++;
+            console.error("approve fail", u.id, e);
+          }
+        }
+        toast(fail ? `${pend.length - fail}명 승인, ${fail}명 실패` : `${pend.length}명 승인했어요.`, fail ? "error" : "ok");
+        renderUsers(filter);
+      });
+    }
+  };
+}
+
+function refreshPendingBadgeFromState() {
+  const n = state.users.filter((u) => u.status === "pending").length;
+  const b = $("#pendingBadge");
+  if (b) {
+    b.hidden = n === 0;
+    b.textContent = n;
+  }
+}
+
+/* ───────── 제출물·피드백 ───────── */
+
+async function renderSubs() {
+  const token = ++state.token;
+  const box = $("#tabBody");
+  box.innerHTML = `<p class="muted">불러오는 중…</p>`;
+  try {
+    if (!state.editorials.length) await loadEditorials();
+    state.users = await api.listUsers();
+  } catch (e) {
+    if (token === state.token) box.innerHTML = `<p class="error">${esc(friendlyError(e, "renderSubs"))}</p>`;
+    return;
+  }
+  if (token !== state.token) return;
+  if (!state.editorials.length) {
+    box.innerHTML = `<p class="empty">먼저 사설을 올려 주세요.</p>`;
+    return;
+  }
+  const eid = state.subsEid && state.editorials.some((e) => e.id === state.subsEid) ? state.subsEid : state.editorials[0].id;
+  state.subsEid = eid;
+  box.innerHTML = `
+    <div class="bar">
+      <label>사설
+        <select id="edSel">${state.editorials.map((e) => `<option value="${esc(e.id)}" ${e.id === eid ? "selected" : ""}>${esc(e.day)} · ${esc(e.title)}</option>`).join("")}</select>
+      </label>
+      <label>반 <select id="clsSel"></select></label>
+      <button class="btn" id="csvBtn">CSV 내려받기</button>
+    </div>
+    <div class="subs-layout">
+      <div id="subTable"></div>
+      <div id="subDetail" class="sub-detail"><p class="muted">왼쪽에서 학생을 고르면 답안이 보여요.</p></div>
+    </div>`;
+  $("#edSel").onchange = (ev) => {
+    state.subsEid = ev.target.value;
+    state.subsClass = "";
+    loadSubs();
+  };
+  $("#clsSel").onchange = (ev) => {
+    state.subsClass = ev.target.value;
+    drawSubTable();
+  };
+  $("#csvBtn").onclick = exportCsv;
+  loadSubs();
+}
+
+async function loadSubs() {
+  const token = ++state.token;
+  const e = state.editorials.find((x) => x.id === state.subsEid);
+  $("#subTable").innerHTML = `<p class="muted">불러오는 중…</p>`;
+  $("#subDetail").innerHTML = `<p class="muted">왼쪽에서 학생을 고르면 답안이 보여요.</p>`;
+  try {
+    state.subs = await api.listSubmissions(e.id);
+  } catch (er) {
+    if (token === state.token) $("#subTable").innerHTML = `<p class="error">${esc(friendlyError(er, "listSubmissions"))}</p>`;
+    return;
+  }
+  if (token !== state.token) return;
+  const classes = [...new Set([...(e.classes || []), ...state.subs.map((s) => s.classKey)])].sort((a, b) =>
+    a.localeCompare(b, "ko", { numeric: true })
+  );
+  if (!classes.includes(state.subsClass)) state.subsClass = classes[0] || "";
+  $("#clsSel").innerHTML =
+    `<option value="__all">전체</option>` +
+    classes.map((c) => `<option value="${esc(c)}" ${c === state.subsClass ? "selected" : ""}>${esc(c)}</option>`).join("");
+  drawSubTable();
+}
+
+/** 승인된 학생 명단 + 제출물을 합쳐서 미제출 학생도 보이게 한다. */
+function subRows() {
+  const cls = state.subsClass;
+  const all = cls === "__all";
+  const byUid = new Map(state.subs.map((s) => [s.id, s]));
+  const rows = [];
+  const seen = new Set();
+  for (const u of state.users) {
+    if (u.status !== "approved" || (!all && u.classKey !== cls)) continue;
+    rows.push({ uid: u.id, classKey: u.classKey, number: u.number, name: u.name, sub: byUid.get(u.id) || null });
+    seen.add(u.id);
+  }
+  for (const s of state.subs) {
+    if (seen.has(s.id) || (!all && s.classKey !== cls)) continue;
+    rows.push({ uid: s.id, classKey: s.classKey, number: s.number, name: s.name, sub: s });
+  }
+  return rows.sort((a, b) => a.classKey.localeCompare(b.classKey, "ko", { numeric: true }) || a.number - b.number);
+}
+
+function drawSubTable() {
+  const rows = subRows();
+  const done = rows.filter((r) => r.sub).length;
+  $("#subTable").innerHTML = `
+    <p class="small">제출 <b>${done}</b> / ${rows.length}명</p>
+    <table class="table compact">
+      <thead><tr><th>반</th><th>번호</th><th>이름</th><th>입장</th><th>제출</th><th>피드백</th></tr></thead>
+      <tbody>
+      ${rows
+        .map(
+          (r) => `<tr class="${r.sub ? "clickable" : "dim"}" ${r.sub ? `data-uid="${esc(r.uid)}" tabindex="0"` : ""}>
+          <td>${esc(r.classKey)}</td><td>${esc(r.number)}</td><td>${esc(r.name)}</td>
+          <td>${r.sub ? `<span class="tag stance-${esc(r.sub.stance)}">${esc(STANCE[r.sub.stance] || "")}</span>` : `<span class="muted">미제출</span>`}</td>
+          <td class="small">${r.sub ? esc(fmtDate(r.sub.submittedAt)) : ""}</td>
+          <td>${r.sub?.feedback ? "✓" : ""}</td></tr>`
+        )
+        .join("")}
+      </tbody>
+    </table>`;
+  const open = (tr) => {
+    $$("#subTable tr.selected").forEach((t) => t.classList.remove("selected"));
+    tr.classList.add("selected");
+    showSubDetail(tr.dataset.uid);
+  };
+  $$("#subTable tr[data-uid]").forEach((tr) => {
+    tr.onclick = () => open(tr);
+    tr.onkeydown = (ev) => (ev.key === "Enter" || ev.key === " ") && (ev.preventDefault(), open(tr));
+  });
+}
+
+function highlightedBodyHtml(body, hls) {
+  return paragraphs(body)
+    .map(
+      (p) =>
+        `<p>${segments(p.start, p.end, hls)
+          .map((s) => {
+            const t = esc(body.slice(s.start, s.end));
+            return s.type ? `<mark class="hl ${s.type}" title="${HL_TYPES[s.type]}">${t}</mark>` : t;
+          })
+          .join("")}</p>`
+    )
+    .join("");
+}
+
+async function showSubDetail(uid) {
+  const e = state.editorials.find((x) => x.id === state.subsEid);
+  const s = state.subs.find((x) => x.id === uid);
+  if (!s) return;
+  const body = normalizeBody(e.body);
+  const hls = validHighlights(s.highlights, body);
+  const box = $("#subDetail");
+  box.innerHTML = `
+    <h3>${esc(s.classKey)} ${esc(s.number)}번 ${esc(s.name)} <span class="tag stance-${esc(s.stance)}">${esc(STANCE[s.stance] || "")}</span></h3>
+    <p class="muted small">제출 ${esc(fmtDateFull(s.submittedAt))} · 주장 표시 ${hls.filter((h) => h.type === "claim").length}개 · 근거 표시 ${hls.filter((h) => h.type === "evidence").length}개</p>
+    <dl class="answer">
+      <dt>글쓴이의 주장</dt><dd>${esc(s.claim)}</dd>
+      <dt>주장의 근거</dt><dd>${esc(s.evidence)}</dd>
+      <dt>나의 반론</dt><dd>${esc(s.counter)}</dd>
+      <dt>반론의 근거</dt><dd>${esc(s.counterEvidence)}</dd>
+      <dt>나의 입장 · 이유</dt><dd><b>${esc(STANCE[s.stance] || "")}</b> — ${esc(s.reason)}</dd>
+    </dl>
+    <details><summary>본문 표시 보기</summary><div class="ed-body small-body">${highlightedBodyHtml(body, hls)}</div></details>
+    <form id="fbForm" class="field">
+      <label for="fbText">피드백 <span class="muted small">(이 학생에게만 보여요)</span></label>
+      <textarea id="fbText" rows="4" maxlength="2000">${esc(s.feedback || "")}</textarea>
+      <div class="actions"><button class="btn primary" type="submit">피드백 저장</button>
+      ${s.feedbackAt ? `<span class="muted small">저장됨 ${esc(fmtDate(s.feedbackAt))}</span>` : ""}</div>
+    </form>
+    <h4>이 답안에 달린 댓글</h4>
+    <div id="cmts"><p class="muted small">불러오는 중…</p></div>`;
+
+  $("#fbForm").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const text = $("#fbText").value.trim();
+    await busy(ev.currentTarget.querySelector("button"), async () => {
+      try {
+        await api.saveFeedback(e.id, uid, text);
+        s.feedback = text;
+        s.feedbackAt = new Date();
+        toast("피드백을 저장했어요.", "ok");
+        drawSubTable();
+        $(`#subTable tr[data-uid="${CSS.escape(uid)}"]`)?.classList.add("selected");
+      } catch (er) {
+        toast(friendlyError(er, "saveFeedback"), "error");
+      }
+    });
+  };
+  loadTeacherComments(e.id, uid);
+}
+
+async function loadTeacherComments(eid, answerUid) {
+  const box = $("#cmts");
+  let list;
+  try {
+    list = await api.listComments(eid, answerUid);
+  } catch (e) {
+    box.innerHTML = `<p class="error small">${esc(friendlyError(e, "listComments"))}</p>`;
+    return;
+  }
+  if (!$("#cmts")) return;
+  const nameOf = (id) => {
+    const u = state.users.find((x) => x.id === id);
+    return u ? `${u.classKey} ${u.number}번 ${u.name}` : "알 수 없음(삭제된 계정)";
+  };
+  box.innerHTML = list.length
+    ? list
+        .map(
+          (c) => `<div class="comment"><b>${esc(nameOf(c.authorUid))}</b> <span class="muted small">${esc(fmtDate(c.createdAt))}</span>
+          <button class="link-btn danger" data-del="${esc(c.id)}">삭제</button><p>${esc(c.text)}</p></div>`
+        )
+        .join("")
+    : `<p class="muted small">댓글이 없어요.</p>`;
+  box.onclick = async (ev) => {
+    const b = ev.target.closest("[data-del]");
+    if (!b || !confirm("이 댓글을 삭제할까요? 되돌릴 수 없어요.")) return;
+    try {
+      await api.deleteComment(eid, answerUid, b.dataset.del);
+      loadTeacherComments(eid, answerUid);
+    } catch (e) {
+      toast(friendlyError(e, "deleteComment"), "error");
+    }
+  };
+}
+
+function exportCsv() {
+  const e = state.editorials.find((x) => x.id === state.subsEid);
+  const rows = subRows();
+  if (!rows.length) return toast("내보낼 학생이 없어요.");
+  const header = ["반", "번호", "이름", "제출 여부", "제출 시각", "입장", "글쓴이의 주장", "주장의 근거", "표시한 주장 문장", "표시한 근거 문장", "나의 반론", "반론의 근거", "입장의 이유", "피드백"];
+  const body = normalizeBody(e.body);
+  const data = rows.map((r) => {
+    const s = r.sub;
+    if (!s) return [r.classKey, r.number, r.name, "미제출", "", "", "", "", "", "", "", "", "", ""];
+    const hls = validHighlights(s.highlights, body);
+    const pick = (t) => hls.filter((h) => h.type === t).map((h) => h.text).join(" / ");
+    return [r.classKey, r.number, r.name, "제출", fmtDateFull(s.submittedAt), STANCE[s.stance] || "", s.claim, s.evidence, pick("claim"), pick("evidence"), s.counter, s.counterEvidence, s.reason, s.feedback || ""];
+  });
+  const csv = toCsv(header, data);
+  const cls = state.subsClass === "__all" ? "전체" : state.subsClass;
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `${e.day} ${safeFileName(e.title)} ${safeFileName(cls)}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}

@@ -1,0 +1,7 @@
+node_modules/
+tests/screenshots/
+.firebase/
+*.log
+.env
+.env.*
+.DS_Store

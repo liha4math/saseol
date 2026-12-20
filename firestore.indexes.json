@@ -1,0 +1,21 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "editorials",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "published", "order": "ASCENDING" },
+        { "fieldPath": "classes", "arrayConfig": "CONTAINS" }
+      ]
+    },
+    {
+      "collectionGroup": "editorials",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "published", "order": "ASCENDING" },
+        { "fieldPath": "publishedOn", "order": "DESCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}
