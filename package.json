@@ -3,10 +3,11 @@
   "version": "1.0.0",
   "description": "사설 읽기·논증 쓰기 학습 도구",
   "scripts": {
-    "test": "node --test tests/unit.test.mjs",
+    "test": "node --test tests/unit.test.mjs tests/collector.test.mjs",
     "test:ui": "python3 tests/ui_test.py",
     "test:rules": "firebase emulators:exec --only firestore --project demo-saseol \"node --test tests/rules.test.mjs\"",
-    "serve": "python3 -m http.server 8000"
+    "serve": "python3 -m http.server 8000",
+    "collect:dry": "DRY_RUN=1 node scripts/collect.mjs"
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "6.0.0",

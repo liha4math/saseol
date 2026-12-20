@@ -73,3 +73,16 @@
   - 최신 '더 보기' 12편씩·중복 없음, 10초 안 재제출 막힘(가짜 백엔드)
 - 확인하지 못한 것: 규칙 실행 테스트(에뮬레이터 차단), 실제 Firestore에서 documentId 정렬 커서와 색인 3번
 - 남은 위험: 댓글은 횟수 제한 없음(300자 제한만), 교사가 다른 기기에서 바꾼 내용은 '새로고침'이 필요
+
+## 2026-12-20 — 사설 후보 자동 수집
+
+**시작**
+- Tier: 3 (새 컬렉션·보안 규칙, 서비스 계정, 자동 작업)
+- 사용자 선택: 후보 목록만 자동(제목·날짜·링크) / 전자신문 사설·중국 교육부·The Conversation 교육·OECD 교육 블로그 / 매일 아침 자동 + 수동 실행
+- 하지 않을 것: 본문 자동 복사, 자동 번역
+
+**완료**
+- 변경 파일: scripts/sources.mjs·collect.mjs(새, 추가 패키지 없음: Node 20 fetch·crypto + Firestore REST), .github/workflows/collect.yml(새), js/api.js·teacher.js(새 후보 탭, 가져오기→입력창 채움), firestore.rules(candidates), tests/(collector·ui·rules·mock), README, DATA_MODEL, AGENTS, TEST_PLAN
+- 확인한 것: `npm test` 29/29 (파서 8개: 흉내 낸 페이지), `python3 tests/ui_test.py` 88/88 (후보 표시·필터·가져오기 채움·imported 표시·숨기기·30일 지난 후보 숨기기·이미 있는 글 표시)
+- 확인하지 못한 것: **실제 출처 페이지 구조와 파서가 맞는지**(작업 환경에서 외부 사이트 접속 불가 → Actions 시험 실행으로 확인 필요), Firestore REST 쓰기(서비스 계정 미설정), 규칙 실행 테스트
+- 남은 위험: 출처 사이트 구조 변경 시 0건, 중국 사이트가 해외(GitHub 서버)에서 막힐 수 있음

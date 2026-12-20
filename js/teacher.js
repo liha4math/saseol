@@ -15,6 +15,8 @@ import {
   filterEditorials,
   isValidDateStr,
   dateStr,
+  groupByDay,
+  fmtDay,
 } from "./archive.js";
 
 const app = $("#app");
@@ -117,6 +119,7 @@ function renderShell() {
       <button role="tab" data-tab="editorials">사설 관리</button>
       <button role="tab" data-tab="users">가입 승인 <span id="pendingBadge" class="badge" hidden></span></button>
       <button role="tab" data-tab="subs">제출물·피드백</button>
+      <button role="tab" data-tab="cands">새 후보 <span id="candBadge" class="badge" hidden></span></button>
     </nav>
     <div id="tabBody"></div>`;
   $$(".tabs button").forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
@@ -165,6 +168,7 @@ function showTab(tab) {
   if (tab === "editorials") renderEditorials();
   if (tab === "users") renderUsers();
   if (tab === "subs") renderSubs();
+  if (tab === "cands") renderCandidates();
 }
 
 /* ───────── 사설 관리 ───────── */
@@ -350,44 +354,49 @@ async function openEditForm(e) {
   renderEditorialForm(e);
 }
 
-function renderEditorialForm(e) {
+/**
+ * 사설 입력창. e = 고칠 사설(새 글이면 null), prefill = 후보에서 가져온 값(제목·날짜·출처·링크 등).
+ */
+function renderEditorialForm(e, prefill = null) {
+  const src = e || prefill; // 입력칸 기본값
   const box = $("#tabBody");
   const count = e ? state.counts.get(e.id) : 0;
   const bodyLocked = !!e && count !== 0; // 제출물이 있으면(또는 개수를 모르면) 본문을 잠근다
-  const classes = new Set(e?.classes || []);
+  const classes = new Set(src?.classes || []);
   const known = knownClasses();
   const sets = [...new Set(state.editorials.map((x) => x.setName).filter(Boolean))].sort();
-  const region = e?.region || "domestic";
+  const region = src?.region || "domestic";
   box.innerHTML = `
-    <div class="bar"><h2>${e ? "사설 수정" : "새 사설"}</h2><button class="btn ghost" id="back">← 목록</button></div>
+    <div class="bar"><h2>${e ? "사설 수정" : prefill ? "후보에서 가져오기" : "새 사설"}</h2><button class="btn ghost" id="back">← 목록</button></div>
     <form id="edForm" class="card form" novalidate>
-      <label>제목 <span class="muted small">(해외 글은 한국어 제목)</span><input name="title" maxlength="200" required value="${esc(e?.title || "")}" /></label>
+      <label>제목 <span class="muted small">(해외 글은 한국어 제목)</span><input name="title" maxlength="200" required value="${esc(src?.title || "")}" /></label>
       <div class="row3">
         <label>게재일 <span class="muted small">(신문에 실린 날)</span>
-          <input name="publishedOn" type="date" required value="${esc(e ? e.day : dateStr(new Date()))}" /></label>
+          <input name="publishedOn" type="date" required value="${esc(e ? e.day : prefill?.publishedOn || dateStr(new Date()))}" /></label>
         <label>구분 <select name="region">${options(REGIONS, region)}</select></label>
-        <label>원문 언어 <select name="origLang">${options(LANGS, e?.origLang || DEFAULT_LANG[region])}</select></label>
+        <label>원문 언어 <select name="origLang">${options(LANGS, src?.origLang || DEFAULT_LANG[region])}</select></label>
       </div>
-      ${e?.dateMissing ? `<p class="notice small">게재일이 없어 등록일을 넣어 두었어요. 실제 게재일로 고쳐 주세요.</p>` : ""}
+      ${prefill ? `<p class="notice small">자동 수집한 후보예요. 해외 글은 제목을 한국어로 바꾸고, 본문에는 발췌·번역·요약을 넣어 주세요. <a href="${esc(safeUrl(prefill.sourceUrl))}" target="_blank" rel="noopener noreferrer">원문 열기</a></p>` : ""}
+      ${src?.dateMissing ? `<p class="notice small">게재일이 없어 등록일을 넣어 두었어요. 실제 게재일로 고쳐 주세요.</p>` : ""}
       <div class="row3">
-        <label>출처(매체) <input name="source" maxlength="200" placeholder="예: 전자신문" value="${esc(e?.source || "")}" /></label>
-        <label>필자 <span class="muted small">(선택)</span><input name="author" maxlength="100" value="${esc(e?.author || "")}" /></label>
-        <label>원문 링크 <span class="muted small">(선택)</span><input name="sourceUrl" type="url" maxlength="500" placeholder="https://" value="${esc(e?.sourceUrl || "")}" /></label>
+        <label>출처(매체) <input name="source" maxlength="200" placeholder="예: 전자신문" value="${esc(src?.source || "")}" /></label>
+        <label>필자 <span class="muted small">(선택)</span><input name="author" maxlength="100" value="${esc(src?.author || "")}" /></label>
+        <label>원문 링크 <span class="muted small">(선택)</span><input name="sourceUrl" type="url" maxlength="500" placeholder="https://" value="${esc(src?.sourceUrl || "")}" /></label>
       </div>
       <div class="row3">
-        <label>본문 종류 <select name="bodyKind">${options(BODY_KINDS, e?.bodyKind || "excerpt")}</select></label>
-        <label>이용 근거 <input name="license" maxlength="100" list="licenseList" value="${esc(e?.license || LICENSE_PRESETS[0])}" />
+        <label>본문 종류 <select name="bodyKind">${options(BODY_KINDS, src?.bodyKind || "excerpt")}</select></label>
+        <label>이용 근거 <input name="license" maxlength="100" list="licenseList" value="${esc(src?.license || LICENSE_PRESETS[0])}" />
           <datalist id="licenseList">${LICENSE_PRESETS.map((l) => `<option value="${esc(l)}"></option>`).join("")}</datalist></label>
-        <label>비교 세트 <span class="muted small">(선택)</span><input name="setName" maxlength="60" list="setList" placeholder="예: AI와 배움" value="${esc(e?.setName || "")}" />
+        <label>비교 세트 <span class="muted small">(선택)</span><input name="setName" maxlength="60" list="setList" placeholder="예: AI와 배움" value="${esc(src?.setName || "")}" />
           <datalist id="setList">${sets.map((s) => `<option value="${esc(s)}"></option>`).join("")}</datalist></label>
       </div>
       <label class="check full-confirm" hidden><input type="checkbox" name="fullOk" /> 저작권 보호 대상이 아닌 자료(정부 문서·공개 라이선스 등)라서 전문을 올려요.</label>
       <label>학생에게 보이는 본문 <span class="muted small">(한국어. 해외 글은 번역·요약문)</span>
         ${bodyLocked ? `<span class="notice small">학생 제출물이 있어서 본문을 바꿀 수 없어요. 바꾸면 학생들이 표시한 위치가 어긋나요. 고친 본문은 새 사설로 올려 주세요.</span>` : `<span class="muted small">문단은 줄바꿈으로 나눠요. 30,000자까지.</span>`}
-        <textarea name="body" rows="14" maxlength="30000" ${bodyLocked ? "readonly" : ""}>${esc(e?.body || "")}</textarea>
+        <textarea name="body" rows="14" maxlength="30000" ${bodyLocked ? "readonly" : ""}>${esc(src?.body || "")}</textarea>
       </label>
       <label>원문 병기 <span class="muted small">(선택. 중국어·영어 원문 발췌. 학생은 ‘원문 보기’로 읽기만 해요)</span>
-        <textarea name="original" rows="6" maxlength="30000">${esc(e?.original || "")}</textarea>
+        <textarea name="original" rows="6" maxlength="30000">${esc(src?.original || "")}</textarea>
       </label>
       <fieldset>
         <legend>활동 배정 반 <span class="muted small">(답안 쓰기·친구 글·댓글)</span></legend>
@@ -400,8 +409,8 @@ function renderEditorialForm(e) {
         <p class="muted small">반을 고르지 않으면 보관함에서 읽기만 할 수 있어요.</p>
       </fieldset>
       <div class="row2">
-        <label>마감 <span class="muted small">(비우면 마감 없음)</span><input name="dueAt" type="datetime-local" value="${toLocalInput(e?.dueAt)}" /></label>
-        <label class="check"><input type="checkbox" name="published" ${e?.published ? "checked" : ""}/> 보관함에 공개 (승인된 학생 모두 읽기)</label>
+        <label>마감 <span class="muted small">(비우면 마감 없음)</span><input name="dueAt" type="datetime-local" value="${toLocalInput(src?.dueAt)}" /></label>
+        <label class="check"><input type="checkbox" name="published" ${src?.published ? "checked" : ""}/> 보관함에 공개 (승인된 학생 모두 읽기)</label>
       </div>
       <p class="muted small">본문은 로그인·승인된 학생에게만 보이고, 학생 화면에는 출처·경고 문구가 붙고 복사가 막혀요. 저작권 이용 기준은 학교 지침을 확인해 주세요.</p>
       <p class="error" id="edErr" role="alert"></p>
@@ -410,7 +419,7 @@ function renderEditorialForm(e) {
         ${e ? `<button class="btn danger ghost" type="button" id="delEd">삭제</button>` : ""}
       </div>
     </form>`;
-  $("#back").onclick = renderEditorials;
+  $("#back").onclick = () => (prefill ? showTab("cands") : renderEditorials());
 
   const form = $("#edForm");
   // 구분을 바꾸면 원문 언어 기본값도 따라 바꾼다 (직접 고친 값은 그대로)
@@ -470,7 +479,7 @@ function renderEditorialForm(e) {
       return;
     await busy(form.querySelector("[type=submit]"), async () => {
       try {
-        let id = e?.id;
+        let id = src?.id;
         if (e) await api.updateEditorial(e.id, d);
         else {
           id = await api.createEditorial(d);
@@ -478,8 +487,17 @@ function renderEditorialForm(e) {
         }
         invalidate(`subs:${id}`);
         await refreshOneEditorial(id);
+        if (prefill?.cid) {
+          try {
+            await api.markCandidate(prefill.cid, "imported", id);
+            dropCandidate(prefill.cid);
+          } catch (er) {
+            console.error("[markCandidate]", er);
+            toast("사설은 저장했지만 후보 표시를 바꾸지 못했어요. 후보 목록에서 숨겨 주세요.", "error");
+          }
+        }
         toast("저장했어요.", "ok");
-        renderEditorials();
+        prefill ? showTab("cands") : renderEditorials();
       } catch (er) {
         $("#edErr").textContent = friendlyError(er, "saveEditorial");
       }
@@ -512,6 +530,171 @@ function renderEditorialForm(e) {
       }
     });
   });
+}
+
+/* ───────── 새 후보 (자동 수집) ───────── */
+
+const CAND_OLD_DAYS = 30;
+
+function candToRow(c) {
+  return { ...c, day: c.publishedOn || "", region: c.region || "domestic" };
+}
+
+/** 처리한 후보를 기억해 둔 목록에서 뺀다 (다시 읽지 않음) */
+function dropCandidate(id) {
+  state.cands = (state.cands || []).filter((c) => c.id !== id);
+  put("cands", state.cands);
+  updateCandBadge();
+}
+
+function updateCandBadge() {
+  const b = $("#candBadge");
+  if (!b || !state.cands) return;
+  b.hidden = state.cands.length === 0;
+  b.textContent = state.cands.length;
+}
+
+async function renderCandidates(force = false) {
+  const token = ++state.token;
+  const box = $("#tabBody");
+  box.innerHTML = `<p class="muted">불러오는 중…</p>`;
+  try {
+    if (force) invalidate("cands");
+    state.cands = await cached("cands", () => api.listCandidates());
+    await loadEditorials(); // 이미 보관함에 있는 글 표시용 (기억한 목록 사용)
+  } catch (e) {
+    if (token === state.token) box.innerHTML = `<p class="error">${esc(friendlyError(e, "listCandidates"))}</p>`;
+    return;
+  }
+  if (token !== state.token) return;
+  updateCandBadge();
+  const have = new Set(state.editorials.map((e) => e.sourceUrl).filter(Boolean));
+  const cutoff = dateStr(new Date(Date.now() - CAND_OLD_DAYS * 86400000));
+  const filter = { region: "all", q: "" };
+
+  box.innerHTML = `
+    <div class="bar"><h2>새 후보 <span class="muted small">— 매일 아침 자동 수집 (제목·날짜·링크)</span></h2>
+      <button class="btn ghost small" id="reloadCands">새로고침</button>
+      <button class="btn ghost small" id="hideOld">${CAND_OLD_DAYS}일 지난 후보 숨기기</button></div>
+    <div class="filter-bar">
+      <div class="seg" role="group" aria-label="구분">
+        ${[["all", "전체"], ...Object.entries(REGIONS)]
+          .map(([k, t]) => `<button class="btn small ${k === "all" ? "on" : "ghost"}" data-cregion="${k}">${t}</button>`)
+          .join("")}
+      </div>
+      <input type="search" id="cq" placeholder="제목 검색" aria-label="후보 검색" />
+    </div>
+    <div id="candList"></div>
+    <p class="muted small">'가져오기'를 누르면 제목·게재일·출처·링크가 채워진 입력창이 열려요. 본문 발췌·번역은 직접 넣어요. 수집 설정은 README의 '사설 후보 자동 수집'을 보세요.</p>`;
+
+  const draw = () => {
+    const rows = filterEditorials(state.cands.map(candToRow), filter);
+    if (!state.cands.length) {
+      $("#candList").innerHTML = `<p class="empty">새 후보가 없어요. 자동 수집이 설정되어 있으면 매일 아침 채워져요.</p>`;
+      return;
+    }
+    if (!rows.length) {
+      $("#candList").innerHTML = `<p class="empty">조건에 맞는 후보가 없어요.</p>`;
+      return;
+    }
+    $("#candList").innerHTML = groupByDay(rows)
+      .map(
+        (g) => `
+        <section class="day-group">
+          <h3 class="day-head">${esc(fmtDay(g.day))}</h3>
+          <ul class="cand-list">
+            ${g.items
+              .map((c) => {
+                const url = safeUrl(c.url);
+                const dup = have.has(c.url);
+                return `<li class="cand">
+                  <div>
+                    <div class="ed-meta small"><span class="tag region-${c.region}">${REGIONS[c.region] || ""}</span>
+                      <span class="muted">${esc(c.sourceName || "")}</span>
+                      ${dup ? `<span class="tag ok">이미 보관함에 있음</span>` : ""}</div>
+                    ${url ? `<a class="cand-title" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(c.title)}</a>` : esc(c.title)}
+                  </div>
+                  <div class="nowrap">
+                    <button class="btn small primary" data-imp="${esc(c.id)}">가져오기</button>
+                    <button class="btn small ghost" data-dis="${esc(c.id)}">숨기기</button>
+                  </div>
+                </li>`;
+              })
+              .join("")}
+          </ul>
+        </section>`
+      )
+      .join("");
+  };
+  draw();
+
+  $$("[data-cregion]").forEach(
+    (b) =>
+      (b.onclick = () => {
+        filter.region = b.dataset.cregion;
+        $$("[data-cregion]").forEach((x) => {
+          x.classList.toggle("on", x === b);
+          x.classList.toggle("ghost", x !== b);
+        });
+        draw();
+      })
+  );
+  $("#cq").oninput = (ev) => {
+    filter.q = ev.target.value.trim();
+    draw();
+  };
+  $("#reloadCands").onclick = () => renderCandidates(true);
+  const hideBtn = $("#hideOld");
+  hideBtn.onclick = () => {
+    const old = state.cands.filter((c) => (c.publishedOn || "") < cutoff);
+    if (!old.length) return toast(`${CAND_OLD_DAYS}일 지난 후보가 없어요.`);
+    if (!confirm(`${CAND_OLD_DAYS}일 지난 후보 ${old.length}건을 숨길까요?`)) return;
+    busy(hideBtn, async () => {
+      let fail = 0;
+      for (const c of old) {
+        try {
+          await api.markCandidate(c.id, "dismissed");
+          dropCandidate(c.id);
+        } catch (er) {
+          fail++;
+          console.error("[markCandidate]", c.id, er);
+        }
+      }
+      toast(fail ? `${old.length - fail}건 숨김, ${fail}건 실패` : `${old.length}건 숨겼어요.`, fail ? "error" : "ok");
+      draw();
+    });
+  };
+  $("#candList").onclick = async (ev) => {
+    const imp = ev.target.closest("[data-imp]");
+    if (imp) {
+      const c = state.cands.find((x) => x.id === imp.dataset.imp);
+      if (!c) return;
+      renderEditorialForm(null, {
+        cid: c.id,
+        title: c.title,
+        publishedOn: c.publishedOn,
+        source: c.sourceName,
+        sourceUrl: c.url,
+        region: c.region,
+        origLang: c.origLang,
+        bodyKind: c.bodyKind,
+        license: c.license,
+      });
+      return;
+    }
+    const dis = ev.target.closest("[data-dis]");
+    if (dis) {
+      await busy(dis, async () => {
+        try {
+          await api.markCandidate(dis.dataset.dis, "dismissed");
+          dropCandidate(dis.dataset.dis);
+          draw();
+        } catch (er) {
+          toast(friendlyError(er, "markCandidate"), "error");
+        }
+      });
+    }
+  };
 }
 
 /* ───────── 가입 승인 ───────── */

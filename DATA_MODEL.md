@@ -20,6 +20,13 @@
 | status | `pending` / `approved` / `suspended` | 학생은 `pending`으로만 만들 수 있음 |
 | createdAt, statusAt | timestamp | 신청·상태 변경 시각 |
 
+### `candidates/{id}` — 사설 후보 (자동 수집)
+- 만드는 곳: GitHub Actions 수집기(`scripts/collect.mjs`, 서비스 계정). 앱에서는 만들거나 지울 수 없음
+- id: 원문 URL의 SHA-1 앞 24자 (같은 글 중복 방지)
+- 필드: sourceId, sourceName, region, origLang, bodyKind, license, title, url, publishedOn, publishedMonth, status(`new`/`imported`/`dismissed`), fetchedAt, editorialId·handledAt(교사가 처리할 때)
+- 읽기: 교사만 / 수정: 교사가 status·editorialId·handledAt만
+- 본문은 저장하지 않음
+
 ### `meta/archive` — 보관함 색인
 - `months`: `{ "YYYY-MM": 공개 사설 편수 }`, `updatedAt`
 - 교사 화면이 사설 목록을 불러올 때 실제 사설과 비교해 달라졌으면 다시 씀. 학생은 이 문서 1개로 연·월 목록을 그림.

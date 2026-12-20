@@ -309,3 +309,8 @@ tr.dim td { color: #9aa1a9; }
 #rejected details { margin-top: 0.5rem; }
 
 .actions-center { display: flex; gap: 0.6rem; justify-content: center; flex-wrap: wrap; }
+
+.cand-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+.cand { display: flex; justify-content: space-between; gap: 1rem; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.7rem 0.9rem; }
+.cand-title { font-weight: 700; }
+@media (max-width: 600px) { .cand { flex-direction: column; align-items: stretch; } }

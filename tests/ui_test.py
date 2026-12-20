@@ -104,7 +104,19 @@ def main():
         # 0) 교사 명단 준비 (콘솔에서 teachers 문서를 만든 상태를 흉내)
         boot = new_page(ctx)
         boot.goto(BASE + "/index.html")
-        boot.evaluate("""localStorage.setItem('mockdb', JSON.stringify({teachers:{t1:{name:'교사'}},users:{},editorials:{},subs:{},answers:{},comments:{}}))""")
+        boot.evaluate("""(() => {
+          const old = new Date(Date.now() - 40*86400000).toISOString().slice(0,10);
+          const c = (src, name, region, lang, kind, lic, title, url, d) => ({sourceId:src, sourceName:name, region, origLang:lang, bodyKind:kind,
+            license:lic, title, url, publishedOn:d, publishedMonth:d.slice(0,7), status:'new', fetchedAt:new Date().toISOString()});
+          localStorage.setItem('mockdb', JSON.stringify({teachers:{t1:{name:'교사'}},users:{},editorials:{},subs:{},answers:{},comments:{},
+            candidates:{
+              c1: c('etnews','전자신문','domestic','ko','excerpt','수업 목적 이용(저작권법 제25조)','D램 공급가 고점에도 대비해야','https://m.etnews.com/20261207000123','2026-12-07'),
+              c2: c('moe','중국 교육부','china','zh','translation','저작권 보호 대상 아님(정부 문서)','教育部关于加强中小学体育工作的通知','http://www.moe.gov.cn/srcsite/A06/s3321/202612/t20261201_99.html','2026-12-01'),
+              c3: c('conversation','The Conversation','overseas','en','translation','CC BY-ND 4.0','Phones in class: what research says','https://theconversation.com/phones-in-class-123456','2026-12-15'),
+              c4: c('oecd','OECD Education and Skills Today','overseas','en','translation','수업 목적 이용(저작권법 제25조)','An old post','https://oecdedutoday.com/old-post/', old),
+              c5: c('etnews','전자신문','domestic','ko','excerpt','수업 목적 이용(저작권법 제25조)','이미 올린 글','https://example.com/editorial','2026-12-18'),
+            }}));
+        })()""")
         boot.close()
 
         print("[등록 안 된 Google 계정] 교사 화면 로그인 → 즉시 로그아웃")
@@ -183,6 +195,44 @@ def main():
         months = t.evaluate("JSON.parse(localStorage.getItem('mockdb')).meta.archive.months")
         check("색인: 2026-12·2026-09·2025-11", months == {"2026-12": 1, "2026-09": 1, "2025-11": 1})
         t.screenshot(path=f"{SHOTS}/t1_editorials.png")
+
+        print("[교사] 새 후보: 필터·가져오기·숨기기")
+        t.click("button[data-tab=cands]")
+        t.wait_for_selector(".cand")
+        check("후보 5건 표시", t.locator(".cand").count() == 5)
+        check("후보 배지 5", t.inner_text("#candBadge") == "5")
+        check("이미 보관함에 있는 글 표시", t.locator(".cand", has_text="이미 올린 글").locator("text=이미 보관함에 있음").count() == 1)
+        t.click("[data-cregion=china]")
+        check("구분 필터: 중국 1건", t.locator(".cand").count() == 1)
+        t.click("[data-cregion=all]")
+        t.click("[data-imp=c3]")
+        t.wait_for_selector("#edForm")
+        check("가져오기: 제목·날짜·출처·링크 채움",
+              t.input_value("input[name=title]") == "Phones in class: what research says"
+              and t.input_value("input[name=publishedOn]") == "2026-12-15"
+              and t.input_value("input[name=source]") == "The Conversation"
+              and t.input_value("input[name=sourceUrl]") == "https://theconversation.com/phones-in-class-123456")
+        check("가져오기: 구분·언어·본문 종류·이용 근거 채움",
+              t.input_value("select[name=region]") == "overseas" and t.input_value("select[name=origLang]") == "en"
+              and t.input_value("select[name=bodyKind]") == "translation" and t.input_value("input[name=license]") == "CC BY-ND 4.0")
+        t.fill("input[name=title]", "수업 중 휴대전화, 연구는 무엇을 말하나")
+        t.fill("textarea[name=body]", "연구자들은 수업 중 휴대전화 사용이 집중을 떨어뜨린다고 본다.")
+        t.click("#edForm button[type=submit]")
+        t.wait_for_selector(".cand")
+        t.wait_for_timeout(200)
+        check("가져온 후보는 목록에서 빠짐", t.locator(".cand").count() == 4)
+        st = t.evaluate("JSON.parse(localStorage.getItem('mockdb')).candidates.c3")
+        check("후보 상태 imported + 사설 id", st["status"] == "imported" and st["editorialId"].startswith("ed"))
+        t.click("[data-dis=c1]")
+        t.wait_for_timeout(200)
+        check("숨기기", t.locator(".cand").count() == 3 and t.evaluate("JSON.parse(localStorage.getItem('mockdb')).candidates.c1.status") == "dismissed")
+        t.click("#hideOld")
+        t.wait_for_timeout(300)
+        check("30일 지난 후보 숨기기", t.locator(".cand", has_text="An old post").count() == 0)
+        t.screenshot(path=f"{SHOTS}/t3_candidates.png")
+        t.click("button[data-tab=editorials]")
+        t.wait_for_selector("#edTable")
+        check("가져온 사설이 보관함 관리 목록에 (비공개)", t.locator("tr", has_text="수업 중 휴대전화, 연구는").locator("text=비공개").count() == 1)
 
         print("[읽기 횟수] 교사 화면 탭 이동은 다시 읽지 않음")
         r0 = t.evaluate("window.__mockReads")

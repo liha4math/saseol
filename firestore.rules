@@ -79,6 +79,17 @@ service cloud.firestore {
         || (signedIn() && request.auth.uid == uid && resource.data.status == 'pending');
     }
 
+    // ───────── 사설 후보 (GitHub Actions 수집기가 서비스 계정으로 만든다. 규칙을 거치지 않음) ─────────
+    match /candidates/{cid} {
+      allow read: if isTeacher();
+      // 교사는 상태(가져옴·숨김)만 바꿀 수 있다
+      allow update: if isTeacher()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'editorialId', 'handledAt'])
+        && request.resource.data.status in ['new', 'imported', 'dismissed']
+        && strLen(request.resource.data.editorialId, 0, 100);
+      allow create, delete: if false;
+    }
+
     // ───────── 보관함 색인 (교사가 갱신, 승인된 학생이 읽음) ─────────
     match /meta/{docId} {
       allow read: if isTeacher() || isApproved();

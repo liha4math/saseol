@@ -207,3 +207,17 @@ test("로그인 방식: 등록 안 된 Google 계정은 아무 권한 없음, Go
   await assertSucceeds(getDocs(collection(as("t1"), "users")));
   await assertFails(getDocs(collection(as("t1", "anonymous"), "users")));
 });
+
+test("사설 후보: 교사만 읽고 상태만 바꿈, 아무도 직접 만들거나 지우지 못함", async () => {
+  await env.withSecurityRulesDisabled(async (ctx) =>
+    setDoc(doc(ctx.firestore(), "candidates/c1"), { title: "t", url: "https://x", status: "new", publishedOn: "2026-12-18" })
+  );
+  await assertSucceeds(getDocs(query(collection(as("t1"), "candidates"), where("status", "==", "new"))));
+  await assertFails(getDoc(doc(as("a"), "candidates/c1")));
+  await assertFails(getDoc(doc(as("gStranger"), "candidates/c1")));
+  await assertSucceeds(updateDoc(doc(as("t1"), "candidates/c1"), { status: "imported", editorialId: "ed1", handledAt: serverTimestamp() }));
+  await assertFails(updateDoc(doc(as("t1"), "candidates/c1"), { title: "바꿈" }));
+  await assertFails(updateDoc(doc(as("t1"), "candidates/c1"), { status: "weird", editorialId: "", handledAt: serverTimestamp() }));
+  await assertFails(setDoc(doc(as("t1"), "candidates/c2"), { title: "직접", status: "new" }));
+  await assertFails(deleteDoc(doc(as("t1"), "candidates/c1")));
+});

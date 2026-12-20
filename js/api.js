@@ -228,6 +228,21 @@ export async function saveArchiveIndex(months) {
   await setDoc(doc(db, "meta", "archive"), { months, updatedAt: serverTimestamp() });
 }
 
+/* ───────── 사설 후보 (자동 수집, 교사 전용) ───────── */
+
+/** 아직 처리하지 않은 후보. 정렬은 화면에서 (색인을 늘리지 않으려고). */
+export async function listCandidates(max = 200) {
+  need();
+  const q = query(collection(db, "candidates"), where("status", "==", "new"), limit(max));
+  return (await getDocs(q)).docs.map(plain);
+}
+
+/** 후보 상태 바꾸기: imported(가져옴, 만든 사설 id) / dismissed(숨김) */
+export async function markCandidate(id, status, editorialId = "") {
+  need();
+  await updateDoc(doc(db, "candidates", id), { status, editorialId, handledAt: serverTimestamp() });
+}
+
 /** 게재일이 없는 예전 사설에 게재일만 채운다 (교사 확인 후). */
 export async function setPublishedOn(id, publishedOn) {
   need();

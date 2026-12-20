@@ -152,6 +152,17 @@ export async function saveArchiveIndex(months) {
   db.meta = { ...(db.meta || {}), archive: { months, updatedAt: now() } };
   save(db);
 }
+export async function listCandidates(max = 200) {
+  await wait();
+  if (!isT()) throw err("permission-denied");
+  return R(Object.entries(load().candidates || {}).filter(([, c]) => c.status === "new").slice(0, max).map(([id, c]) => revive({ id, ...c })));
+}
+export async function markCandidate(id, status, editorialId = "") {
+  if (!isT()) throw err("permission-denied");
+  const db = load();
+  Object.assign(db.candidates[id], { status, editorialId, handledAt: now() });
+  save(db);
+}
 export async function setPublishedOn(id, d) {
   if (!isT()) throw err("permission-denied");
   const db = load();
