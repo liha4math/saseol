@@ -4,6 +4,7 @@
 //   이미 있는 후보는 건너뛰고(한 번 가져온 글은 다시 읽지 않음), 새 글만 본문을 읽어
 //   AI 요약(한국어 제목·핵심 주장·근거)을 붙여 candidates에 넣는다. 원문 본문은 저장하지 않는다.
 //   끝나면 아래 work도 한 번 한다.
+// MODE=backfill (손으로 한 번): AI 요약을 붙이기 전에 들어온 후보(요약 없음)에 요약을 채운다.
 // MODE=work (1시간마다): 대기열(aiTask가 있는 후보)만 처리한다.
 //   aiTask=translate  교사가 '번역 요청'을 누른 글 → 전문 번역을 저장
 //   aiTask=summary    아침에 요약하지 못한 글(키 없음·일시 오류) → 다시 요약 (최대 3번)
@@ -21,7 +22,7 @@ import { pathToFileURL } from "node:url";
 import { SOURCES, recentOnly, extractArticleText, unreadableUrl } from "./sources.mjs";
 import { SUMMARY_MODEL, TRANSLATE_MODEL, summaryPrompt, translatePrompt, parseSummary, parseTranslation, callClaude } from "./ai.mjs";
 
-const MODE = process.env.MODE === "work" ? "work" : "collect";
+const MODE = ["work", "backfill"].includes(process.env.MODE) ? process.env.MODE : "collect";
 const DRY = process.env.DRY_RUN === "1";
 const DAYS = Number(process.env.RECENT_DAYS || 21);
 const AI_KEY = process.env.ANTHROPIC_API_KEY || "";
@@ -183,19 +184,19 @@ class Store {
     return { created, existed, failed };
   }
   /** 대기열: aiTask가 summary/translate인 후보 (비어 있어도 읽기 1회) */
-  async queue(n) {
+  queue(n) {
+    return this.query(
+      { fieldFilter: { field: { fieldPath: "aiTask" }, op: "IN", value: { arrayValue: { values: [{ stringValue: "translate" }, { stringValue: "summary" }] } } } },
+      n
+    );
+  }
+  /** 아직 처리하지 않은 후보 (backfill용) */
+  listNew(n) {
+    return this.query({ fieldFilter: { field: { fieldPath: "status" }, op: "EQUAL", value: { stringValue: "new" } } }, n);
+  }
+  async query(where, n) {
     const out = await this.call("POST", `${this.root}:runQuery`, {
-      structuredQuery: {
-        from: [{ collectionId: "candidates" }],
-        where: {
-          fieldFilter: {
-            field: { fieldPath: "aiTask" },
-            op: "IN",
-            value: { arrayValue: { values: [{ stringValue: "translate" }, { stringValue: "summary" }] } },
-          },
-        },
-        limit: n,
-      },
+      structuredQuery: { from: [{ collectionId: "candidates" }], where, limit: n },
     });
     const docs = out.filter((r) => r.document).map((r) => {
       const data = { id: r.document.name.split("/").pop() };
@@ -376,6 +377,30 @@ async function work(store, skip = new Set()) {
   }
 }
 
+/* ───────── 한 번만: 예전 후보에 요약 채우기 ───────── */
+
+async function backfill(store) {
+  if (!AI_KEY) throw new Error("ANTHROPIC_API_KEY 비밀값이 없어 요약을 채울 수 없습니다.");
+  const todo = (await store.listNew(300)).filter((c) => !c.summary && !c.summaryNote && !c.aiTask);
+  console.log(`요약이 없는 후보 ${todo.length}건 (이번에 최대 ${MAX_SUMMARY_PER_RUN}건, 나머지는 1시간마다 작업이 처리)`);
+  let n = 0;
+  for (const c of todo) {
+    if (n++ >= MAX_SUMMARY_PER_RUN) {
+      await store.patch(c.id, { aiTask: "summary" });
+      continue;
+    }
+    const art = await readArticle(c.url);
+    try {
+      await store.patch(c.id, await summarize(c, art));
+      console.log(`  · 요약: ${c.title}`);
+    } catch (e) {
+      await store.patch(c.id, { aiTask: "summary", aiTries: 1, aiError: short(e) });
+      console.log(`  · 요약 실패(1시간마다 다시): ${c.title} — ${short(e)}`);
+    }
+    store.justQueued.add(c.id);
+  }
+}
+
 /* ───────── 실행 ───────── */
 
 async function main() {
@@ -393,6 +418,7 @@ async function main() {
   const sa = JSON.parse(raw);
   const store = new Store(sa, await accessToken(sa));
   if (MODE === "collect") await collect(store);
+  if (MODE === "backfill") await backfill(store);
   await work(store, store.justQueued);
   console.log(`Firestore 읽기 약 ${store.reads}회`);
 }

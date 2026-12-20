@@ -82,7 +82,7 @@
    - GitHub 저장소 → Settings → Secrets and variables → Actions → New repository secret → Name: `ANTHROPIC_API_KEY`, Secret: 키(`sk-ant-`로 시작)
    - 이 키도 **채팅·메일·저장소에 올리지 마세요.**
 5. 저장소 → **Actions** 탭 → '사설 후보 수집' → **Run workflow**
-   - mode: `collect`(새 글 수집+요약) / `work`(번역 요청·요약 대기만 처리)
+   - mode: `collect`(새 글 수집+요약) / `work`(번역 요청·요약 대기만 처리) / `backfill`(요약 기능 전에 들어온 후보에 요약 채우기, 키 등록 후 한 번만)
    - '시험 실행'을 체크하면 Firestore에 쓰지 않고 수집 결과와 기사 본문을 읽었는지만 기록에 보여줘요(키가 있으면 요약 2건 시험).
    - 체크 없이 실행하면 실제로 후보가 들어가요.
 

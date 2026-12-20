@@ -12,9 +12,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "collect = 새 글 수집+요약, work = 번역 요청·요약 대기만 처리"
+        description: "collect = 새 글 수집+요약, work = 번역 요청·요약 대기만 처리, backfill = 요약 없는 예전 후보에 요약 채우기(한 번)"
         type: choice
-        options: [collect, work]
+        options: [collect, work, backfill]
         default: collect
       dry_run:
         description: "시험 실행 (Firestore에 쓰지 않고 결과만 보기)"
@@ -36,7 +36,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
       - name: 실행
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
