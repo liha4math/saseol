@@ -96,3 +96,14 @@ test("파서는 엉뚱한 입력에도 오류 없이 빈 목록", () => {
     assert.deepEqual(p("<html><body>없음</body></html>", "https://x.com"), []);
   }
 });
+
+test("전자신문 대체 경로: 구글 뉴스 RSS에서 [사설]만, 끝의 ' - 전자신문' 제거", () => {
+  const rss = `<rss><channel>
+    <item><title>[사설] D램 공급가 고점에도 대비해야 - 전자신문</title><link>https://news.google.com/rss/articles/abc?oc=5</link>
+      <pubDate>Mon, 07 Dec 2026 08:00:00 GMT</pubDate></item>
+    <item><title>[ET톡] 다른 칼럼 - 전자신문</title><link>https://news.google.com/rss/articles/def</link><pubDate>Mon, 07 Dec 2026 08:00:00 GMT</pubDate></item>
+  </channel></rss>`;
+  assert.deepEqual(parseEtnews(rss, "https://news.google.com/rss/search?q=x"), [
+    { title: "D램 공급가 고점에도 대비해야", url: "https://news.google.com/rss/articles/abc?oc=5", publishedOn: "2026-12-07" },
+  ]);
+});

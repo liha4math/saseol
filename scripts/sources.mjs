@@ -9,7 +9,11 @@ export const SOURCES = [
     origLang: "ko",
     bodyKind: "excerpt",
     license: "수업 목적 이용(저작권법 제25조)",
-    urls: ["https://m.etnews.com/news/section.html?id1=11&id2=013", "https://www.etnews.com/news/section.html?id1=11&id2=013"],
+    // 전자신문은 해외(GitHub 서버)에서 접속이 막혀 있어, 실패하면 구글 뉴스 RSS 검색 결과(제목·날짜·링크)로 대신한다.
+    urls: [
+      "https://m.etnews.com/news/section.html?id1=11&id2=013",
+      "https://news.google.com/rss/search?q=%22%5B%EC%82%AC%EC%84%A4%5D%22+site:etnews.com+when:30d&hl=ko&gl=KR&ceid=KR:ko",
+    ],
     parse: parseEtnews,
   },
   {
@@ -115,8 +119,14 @@ function anchors(html) {
 
 /* ───────── 출처별 파서 ───────── */
 
-/** 전자신문 오피니언 목록: '[사설]'로 시작하는 링크. 기사 번호 앞 8자리가 날짜(YYYYMMDD). */
+/** 전자신문 오피니언 목록: '[사설]'로 시작하는 링크. 기사 번호 앞 8자리가 날짜(YYYYMMDD).
+ *  RSS(구글 뉴스 검색)로 받은 경우: 제목이 '[사설]'로 시작하는 항목만, 끝의 ' - 전자신문'은 뗀다. */
 export function parseEtnews(html, base) {
+  if (/<rss\b|<feed\b/i.test(html)) {
+    return parseFeed(html, base)
+      .filter((it) => /^\s*\[사설\]/.test(it.title))
+      .map((it) => ({ ...it, title: it.title.replace(/^\s*\[사설\]\s*/, "").replace(/\s+-\s+(전자신문|etnews)\s*$/i, "").trim() }));
+  }
   const items = [];
   for (const a of anchors(html)) {
     const title = a.text || a.titleAttr;
