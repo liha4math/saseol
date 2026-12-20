@@ -304,3 +304,6 @@ tr.dim td { color: #9aa1a9; }
   .protected .ed-body, .orig-box, .hl-toolbar { display: none !important; }
   .print-note { display: block; }
 }
+
+.center .left { text-align: left; }
+#rejected details { margin-top: 0.5rem; }

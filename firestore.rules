@@ -12,8 +12,18 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    // 로그인 방식: 교사는 Google, 학생은 익명. 다른 방식의 계정은 각 역할을 가질 수 없다.
+    function isGoogle() {
+      return signedIn() && request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+
+    function isAnonymous() {
+      return signedIn() && request.auth.token.firebase.sign_in_provider == 'anonymous';
+    }
+
+    // 교사 = Google 계정 + teachers/{uid} 문서가 있는 계정. 다른 Google 계정은 아무 권한이 없다.
     function isTeacher() {
-      return signedIn()
+      return isGoogle()
         && exists(/databases/$(database)/documents/teachers/$(request.auth.uid));
     }
 
@@ -58,7 +68,8 @@ service cloud.firestore {
 
       allow read: if isTeacher() || (signedIn() && request.auth.uid == uid);
       // 학생은 '대기' 상태로만 만들 수 있다. 스스로 승인할 수 없다.
-      allow create: if signedIn() && request.auth.uid == uid && validJoin(request.resource.data);
+      // 가입 신청은 익명(학생) 계정만. Google 계정으로는 학생 신청을 할 수 없다.
+      allow create: if isAnonymous() && request.auth.uid == uid && validJoin(request.resource.data);
       // 상태 변경은 교사만, 상태 필드만.
       allow update: if isTeacher()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'statusAt'])

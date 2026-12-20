@@ -44,3 +44,17 @@
 - 확인하지 못한 것: 보안 규칙 실행 테스트(`tests/rules.test.mjs`에 보관함·색인·새 항목·배정 반 제출 케이스 추가, 에뮬레이터 다운로드가 여전히 막힘), 실제 Firebase에서 새 복합 색인(published+publishedOn) 동작
 - 남은 위험·후속 작업: 화면 캡처는 막을 수 없음, 보관함 본문 장기 보관의 저작권 판단은 학교 확인 필요, 학년도 전환(학생 반 정보 갱신) 기능 없음
 - 다음 세션 인계: 배포 전 `npm run test:rules`, 콘솔에 복합 색인 2개, 1차 데이터가 있으면 '등록일로 게재일 채우기'
+
+## 2026-12-20 — 배포 준비: GitHub 저장소·Firebase 연결, 교사 계정 제한
+
+**시작**
+- Tier: 3 (인증·보안 규칙 변경)
+- 목표: liha4math/saseol 저장소에 올리고 Firebase(saseol) 설정 연결. 교사 로그인은 등록된 계정(사용자가 지정한 2개)만, 다른 계정은 로그인해도 쓸 수 없게
+- 완료 기준: 등록 안 된 Google 계정은 교사 화면에서 즉시 로그아웃 + 규칙상 권한 없음, Google 계정은 학생 신청 불가
+
+**완료**
+- 변경 파일: js/config.js(Firebase 설정값), js/teacher.js(미등록 계정 자동 로그아웃, 등록용 UID 안내), firestore.rules(isTeacher=Google+teachers, 학생 가입=익명만), tests/(ui·rules·mock), css, README.md, DOMAIN_RULES.md
+- 확인한 것: `npm test` 18/18, `python3 tests/ui_test.py` 69/69 (미등록 계정 거부 4개 추가), GitHub 원격 main = 로컬 커밋
+- 확인하지 못한 것: 규칙 실행 테스트(에뮬레이터 차단 지속), 실제 Google 로그인·Firebase 동작(Pages 미활성)
+- 남은 위험: Spark 요금제에서는 Google 로그인 시도 자체를 막지 못함(인증 사용자 목록에 남음, 권한은 없음)
+- 다음 세션 인계: Pages 활성화 여부 사용자 답 대기, 바뀐 firestore.rules를 콘솔에 다시 게시해야 함, 교사 2계정 UID를 teachers에 등록

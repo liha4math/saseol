@@ -38,7 +38,8 @@ export async function signInStudent() {
 }
 export async function signInTeacher() {
   await wait();
-  setMe({ uid: "t1", isAnonymous: false, email: "teacher@example.com" });
+  const id = sessionStorage.getItem("mockTeacherUid") || "t1";
+  setMe({ uid: id, isAnonymous: false, email: sessionStorage.getItem("mockTeacherEmail") || "teacher@example.com" });
 }
 export async function signOut() {
   setMe(null);

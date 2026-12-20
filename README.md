@@ -43,8 +43,14 @@
    - 컬렉션 `editorials` / `published` 오름차순 + `publishedOn` 내림차순
    (안 만들어 두면 학생 화면에 "색인이 필요해요" 안내가 나오고, 브라우저 개발자 도구 콘솔에 색인을 만드는 링크가 찍혀요. Firebase CLI가 있으면 `firebase deploy --only firestore:indexes`로 한 번에 만들 수 있어요.)
 7. **GitHub Pages에 올리기** — 이 폴더를 새 저장소에 올리고, Settings → Pages에서 `main` 브랜치 루트로 배포.
-8. **교사 등록** — `https://<아이디>.github.io/<저장소>/teacher.html`에서 Google 로그인 → 화면에 나온 **UID 복사** →
-   Firestore → 데이터 → `teachers` 컬렉션 → 문서 ID에 UID, 필드 하나(예: `name`) → 새로고침.
+8. **교사 등록** — `https://<아이디>.github.io/<저장소>/teacher.html`에서 교사로 쓸 Google 계정으로 로그인 →
+   등록 전이라 바로 로그아웃되면서 안내가 나와요 → '이 계정을 교사로 등록하려면'을 열어 **UID 복사** →
+   Firestore → 데이터 → `teachers` 컬렉션 → 문서 ID에 UID, 필드 하나(예: `email`) → 다시 로그인.
+   교사가 여러 명이면 계정마다 반복해요.
+   - `teachers`에 없는 Google 계정은 로그인하자마자 로그아웃되고, 보안 규칙에서도 아무 데이터에 접근할 수 없어요.
+   - Google 계정으로는 학생 가입 신청도 할 수 없어요 (학생은 익명 로그인만).
+   - 교사 이메일은 저장소(공개)에 적지 않고 Firestore의 `teachers` 문서로만 관리해요.
+   - 한계: 무료(Spark) 요금제에서는 Google 로그인 단계 자체를 막을 수 없어서, 시도한 계정은 Authentication 사용자 목록에 남아요. 권한은 없으니 필요하면 콘솔에서 지우면 돼요.
 9. **학생 안내** — `https://<아이디>.github.io/<저장소>/` 주소를 학생에게 알려 줘요.
 
 ## 수업에서 쓰기

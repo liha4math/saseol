@@ -42,7 +42,10 @@ beforeEach(async () => {
   });
 });
 
-const as = (uid) => env.authenticatedContext(uid).firestore();
+// 교사(t로 시작)는 Google 로그인, 학생은 익명 로그인으로 흉내 낸다.
+const provider = (uid) => (uid.startsWith("t") || uid.startsWith("g") ? "google.com" : "anonymous");
+const as = (uid, p = provider(uid)) =>
+  env.authenticatedContext(uid, { firebase: { sign_in_provider: p } }).firestore();
 const answer = (over = {}) => ({
   uid: "a", name: "김하늘", number: 7, classKey: "1-3", highlights: [],
   claim: "주장", evidence: "근거", counter: "반론", counterEvidence: "반론근거", stance: "agree", reason: "이유",
@@ -175,4 +178,19 @@ test("댓글: 제출한 같은 반 학생만, 작성자 위조·남의 댓글 �
   const ref = await assertSucceeds(addDoc(collection(as("b"), path), { authorUid: "b", text: "좋아요", createdAt: serverTimestamp() }));
   await assertFails(deleteDoc(doc(as("a"), `${path}/${ref.id}`)));
   await assertSucceeds(deleteDoc(doc(as("t1"), `${path}/${ref.id}`)));
+});
+
+test("로그인 방식: 등록 안 된 Google 계정은 아무 권한 없음, Google 계정은 학생 신청 불가", async () => {
+  const g = as("gStranger"); // Google 로그인, teachers 문서 없음
+  await assertFails(getDocs(collection(g, "users")));
+  await assertFails(getDoc(doc(g, `editorials/${EID}`)));
+  await assertFails(getDoc(doc(g, "meta/archive")));
+  const join = { school: "수일고", grade: 1, classNo: 3, number: 9, name: "외부인", classKey: "1-3", status: "pending", createdAt: serverTimestamp() };
+  await assertFails(setDoc(doc(g, "users/gStranger"), join));
+  // 익명 계정이 teachers 문서를 가져도 교사가 아니다
+  await env.withSecurityRulesDisabled(async (ctx) => setDoc(doc(ctx.firestore(), "teachers/anonT"), { name: "x" }));
+  await assertFails(getDocs(collection(as("anonT", "anonymous"), "users")));
+  // 교사는 Google 로그인일 때만
+  await assertSucceeds(getDocs(collection(as("t1"), "users")));
+  await assertFails(getDocs(collection(as("t1", "anonymous"), "users")));
 });

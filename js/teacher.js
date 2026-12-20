@@ -49,50 +49,63 @@ if (!api.isConfigured) {
       app.innerHTML = `<section class="card narrow"><p class="error">${esc(friendlyError(e, "checkTeacher"))}</p></section>`;
       return;
     }
-    if (!ok) return renderNotTeacher(user);
+    if (!ok) {
+      // 등록된 교사가 아닌 계정은 바로 로그아웃시킨다. 등록에 쓸 UID만 화면에 남긴다.
+      state.rejected = { email: user.email || "", uid: user.uid };
+      try {
+        await api.signOut();
+      } catch (e) {
+        console.error("[signOut after reject]", e);
+        renderLogin(null);
+      }
+      return;
+    }
+    state.rejected = null;
     renderShell();
   });
 }
 
 function renderLogin(user) {
   who.innerHTML = "";
+  const r = state.rejected;
   app.innerHTML = `
     <section class="card narrow center">
       <h1>교사 로그인</h1>
       ${user?.isAnonymous ? `<p class="notice">이 브라우저는 학생으로 로그인되어 있어요. 교사로 로그인하면 학생 로그인은 풀려요.</p>` : ""}
+      ${
+        r
+          ? `<div class="notice" id="rejected" role="alert">
+              <b>${esc(r.email)}</b>은(는) 등록된 교사 계정이 아니라서 로그아웃했어요.
+              <details class="small"><summary>이 계정을 교사로 등록하려면</summary>
+                <ol class="left">
+                  <li>Firebase 콘솔 → Firestore Database → 데이터</li>
+                  <li><code>teachers</code> 컬렉션에 아래 UID를 문서 ID로 하는 문서를 추가 (필드 예: <code>email</code> = 이메일)</li>
+                  <li>다시 로그인</li>
+                </ol>
+                <p>UID: <code class="uid">${esc(r.uid)}</code> <button class="btn small" id="copyUid" type="button">복사</button></p>
+              </details>
+            </div>`
+          : ""
+      }
       <button class="btn primary big" id="login">Google 계정으로 로그인</button>
     </section>`;
+  $("#copyUid")?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(r.uid);
+      toast("복사했어요.");
+    } catch {
+      toast("복사하지 못했어요. 직접 선택해서 복사해 주세요.", "error");
+    }
+  });
   $("#login").onclick = (ev) =>
     busy(ev.currentTarget, async () => {
+      state.rejected = null;
       try {
         await api.signInTeacher();
       } catch (e) {
         toast(friendlyError(e, "signInTeacher"), "error");
       }
     });
-}
-
-function renderNotTeacher(user) {
-  app.innerHTML = `
-    <section class="card narrow">
-      <h1>교사 등록이 필요해요</h1>
-      <p>이 계정은 아직 교사로 등록되지 않았어요. 처음 한 번만 Firebase 콘솔에서 등록하면 돼요.</p>
-      <ol>
-        <li>Firebase 콘솔 → Firestore Database → 데이터</li>
-        <li><code>teachers</code> 컬렉션을 만들고(없으면), 문서 ID에 아래 UID를 붙여 넣어요</li>
-        <li>필드는 아무거나 하나 (예: <code>name</code> = 본인 이름)</li>
-        <li>이 페이지를 새로고침해요</li>
-      </ol>
-      <p>내 UID: <code class="uid" id="myUid">${esc(user.uid)}</code> <button class="btn small" id="copyUid">복사</button></p>
-    </section>`;
-  $("#copyUid").onclick = async () => {
-    try {
-      await navigator.clipboard.writeText(user.uid);
-      toast("복사했어요.");
-    } catch {
-      toast("복사하지 못했어요. 직접 선택해서 복사해 주세요.", "error");
-    }
-  };
 }
 
 /* ───────── 틀 ───────── */
