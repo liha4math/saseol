@@ -15,8 +15,9 @@ import {
   filterEditorials,
   isValidDateStr,
   dateStr,
-  groupByDay,
+  groupTree,
   fmtDay,
+  fmtMonth,
 } from "./archive.js";
 
 const app = $("#app");
@@ -173,6 +174,50 @@ function showTab(tab) {
 
 /* ───────── 사설 관리 ───────── */
 
+/* ───────── 연 → 월 → 일 나무 (사설 관리·새 후보 공통) ───────── */
+
+/**
+ * rows를 연·월로 접히는 나무로 그린다. 처음에는 가장 최근 연·월만 펼친다.
+ * 검색 중이면 모두 펼친다. 사용자가 접고 편 상태는 open(Set)에 기억해 다시 그려도 유지한다.
+ * monthBody(month)는 그 달 안의 HTML(일별 묶음)을 돌려준다.
+ */
+function treeHtml(rows, open, monthBody, { expandAll = false } = {}) {
+  const tree = groupTree(rows);
+  if (!open.size && tree.length) {
+    open.add(`y:${tree[0].year}`);
+    open.add(`m:${tree[0].months[0].month}`);
+  }
+  return `<div class="tree">${tree
+    .map(
+      (y) => `<details class="tree-year" data-k="y:${esc(y.year)}" ${expandAll || open.has(`y:${y.year}`) ? "open" : ""}>
+        <summary><b>${y.year ? `${esc(y.year)}년` : "날짜 없음"}</b> <span class="muted small">${y.count}건</span></summary>
+        ${y.months
+          .map(
+            (m) => `<details class="tree-month" data-k="m:${esc(m.month)}" ${expandAll || open.has(`m:${m.month}`) ? "open" : ""}>
+              <summary>${m.month ? esc(fmtMonth(m.month).replace(/^\d+년 /, "")) : "날짜 없음"} <span class="muted small">${m.count}건</span></summary>
+              <div class="tree-body">${monthBody(m)}</div>
+            </details>`
+          )
+          .join("")}
+      </details>`
+    )
+    .join("")}</div>`;
+}
+
+/** 접고 편 상태를 기억한다 (toggle 이벤트는 거품이 없어 capture로 받는다). 검색 중(frozen)에는 기억하지 않는다. */
+function rememberToggles(el, open, frozen = () => false) {
+  el.addEventListener(
+    "toggle",
+    (ev) => {
+      const k = ev.target?.dataset?.k;
+      if (!k || frozen()) return;
+      if (ev.target.open) open.add(k);
+      else open.delete(k);
+    },
+    true
+  );
+}
+
 function byDayDesc(a, b) {
   if (a.day !== b.day) return a.day < b.day ? 1 : -1;
   return (b.createdAt?.getTime?.() ?? 0) - (a.createdAt?.getTime?.() ?? 0);
@@ -215,7 +260,16 @@ async function syncArchiveIndex() {
 async function refreshOneEditorial(id) {
   const fresh = await api.getEditorial(id);
   state.editorials = state.editorials.filter((x) => x.id !== id);
-  if (fresh) state.editorials.push(withDefaults(fresh));
+  if (fresh) {
+    const e = withDefaults(fresh);
+    state.editorials.push(e);
+    // 저장한 사설이 접힌 달에 있으면 보이도록 그 연·월을 펼친다
+    const open = (state.edOpen ||= new Set());
+    if (open.size) {
+      open.add(`y:${e.day.slice(0, 4)}`);
+      open.add(`m:${e.day.slice(0, 7)}`);
+    }
+  }
   state.editorials.sort(byDayDesc);
   await syncArchiveIndex();
 }
@@ -248,34 +302,35 @@ async function renderEditorials(force = false) {
     <div class="filter-bar"><input type="search" id="tq" placeholder="제목·출처·세트 검색" aria-label="사설 검색" /></div>
     <div id="edTable"></div>`;
 
+  const open = (state.edOpen ||= new Set());
+  const row = (e) => {
+    const c = state.counts.get(e.id);
+    const closed = e.dueAt && e.dueAt.getTime() <= now;
+    return `<tr>
+      <td><span class="tag region-${e.region}">${REGIONS[e.region]}</span></td>
+      <td><b>${esc(e.title)}</b>${e.dateMissing ? ` <span class="tag warn" title="게재일이 없어 등록일 기준으로 놓았어요">게재일?</span>` : ""}<div class="muted small">${esc([e.source, e.author].filter(Boolean).join(" · "))}${
+        e.setName ? ` · 세트 「${esc(e.setName)}」` : ""
+      }</div></td>
+      <td>${e.published ? `<span class="tag ok">공개</span>` : `<span class="tag muted">비공개</span>`}</td>
+      <td>${esc(e.classes.join(", ")) || `<span class="muted">읽기만</span>`}</td>
+      <td>${e.dueAt ? `${esc(fmtDate(e.dueAt))}${closed ? ` <span class="tag muted">마감</span>` : ""}` : "없음"}</td>
+      <td>${c == null ? `<button class="link-btn" data-count="${esc(e.id)}">세기</button>` : c}</td>
+      <td class="nowrap"><button class="btn small" data-edit="${esc(e.id)}">수정</button>
+        <button class="btn small ghost" data-subs="${esc(e.id)}">제출물</button></td>
+    </tr>`;
+  };
+  const monthTable = (m) => `<table class="table">
+      <thead><tr><th>구분</th><th>제목</th><th>보관함</th><th>활동 반</th><th>마감</th><th>제출</th><th></th></tr></thead>
+      <tbody>${m.days
+        .map((g) => `<tr class="day-row"><th colspan="7">${esc(g.day ? fmtDay(g.day) : "날짜 없음")}</th></tr>${g.items.map(row).join("")}`)
+        .join("")}</tbody></table>`;
   const draw = (q = "") => {
     const list = filterEditorials(state.editorials, { q });
     $("#edTable").innerHTML = list.length
-      ? `<table class="table">
-      <thead><tr><th>게재일</th><th>구분</th><th>제목</th><th>보관함</th><th>활동 반</th><th>마감</th><th>제출</th><th></th></tr></thead>
-      <tbody>
-        ${list
-          .map((e) => {
-            const c = state.counts.get(e.id);
-            const closed = e.dueAt && e.dueAt.getTime() <= now;
-            return `<tr>
-            <td class="nowrap">${esc(e.day)}${e.dateMissing ? ` <span class="tag warn" title="등록일 기준">?</span>` : ""}</td>
-            <td><span class="tag region-${e.region}">${REGIONS[e.region]}</span></td>
-            <td><b>${esc(e.title)}</b><div class="muted small">${esc([e.source, e.author].filter(Boolean).join(" · "))}${
-              e.setName ? ` · 세트 「${esc(e.setName)}」` : ""
-            }</div></td>
-            <td>${e.published ? `<span class="tag ok">공개</span>` : `<span class="tag muted">비공개</span>`}</td>
-            <td>${esc(e.classes.join(", ")) || `<span class="muted">읽기만</span>`}</td>
-            <td>${e.dueAt ? `${esc(fmtDate(e.dueAt))}${closed ? ` <span class="tag muted">마감</span>` : ""}` : "없음"}</td>
-            <td>${c == null ? `<button class="link-btn" data-count="${esc(e.id)}">세기</button>` : c}</td>
-            <td class="nowrap"><button class="btn small" data-edit="${esc(e.id)}">수정</button>
-              <button class="btn small ghost" data-subs="${esc(e.id)}">제출물</button></td>
-          </tr>`;
-          })
-          .join("")}
-      </tbody></table>`
+      ? treeHtml(list, open, monthTable, { expandAll: !!q })
       : `<p class="empty">${state.editorials.length ? "검색 결과가 없어요." : "아직 올린 사설이 없어요."}</p>`;
   };
+  rememberToggles($("#edTable"), open, () => !!$("#tq")?.value.trim());
   draw();
   $("#tq").oninput = (ev) => draw(ev.target.value.trim());
   $("#newEd").onclick = () => renderEditorialForm(null);
@@ -376,7 +431,15 @@ function renderEditorialForm(e, prefill = null) {
         <label>구분 <select name="region">${options(REGIONS, region)}</select></label>
         <label>원문 언어 <select name="origLang">${options(LANGS, src?.origLang || DEFAULT_LANG[region])}</select></label>
       </div>
-      ${prefill ? `<p class="notice small">자동 수집한 후보예요. 해외 글은 제목을 한국어로 바꾸고, 본문에는 발췌·번역·요약을 넣어 주세요. <a href="${esc(safeUrl(prefill.sourceUrl))}" target="_blank" rel="noopener noreferrer">원문 열기</a></p>` : ""}
+      ${
+        prefill
+          ? `<p class="notice small">자동 수집한 후보예요. ${
+              prefill.aiTranslated
+                ? "본문 칸에 <b>AI 번역</b>을 넣어 두었어요. 원문과 대조해 고친 뒤 저장해 주세요."
+                : "본문에는 발췌·번역·요약을 넣어 주세요."
+            }${prefill.origTitle ? ` 원제: ${esc(prefill.origTitle)}.` : ""} <a href="${esc(safeUrl(prefill.sourceUrl))}" target="_blank" rel="noopener noreferrer">원문 열기</a></p>`
+          : ""
+      }
       ${src?.dateMissing ? `<p class="notice small">게재일이 없어 등록일을 넣어 두었어요. 실제 게재일로 고쳐 주세요.</p>` : ""}
       <div class="row3">
         <label>출처(매체) <input name="source" maxlength="200" placeholder="예: 전자신문" value="${esc(src?.source || "")}" /></label>
@@ -537,7 +600,50 @@ function renderEditorialForm(e, prefill = null) {
 const CAND_OLD_DAYS = 30;
 
 function candToRow(c) {
-  return { ...c, day: c.publishedOn || "", region: c.region || "domestic" };
+  // 검색이 한국어 제목·요약에도 걸리도록 body에 넣어 둔다 (화면용, 저장 안 함)
+  return { ...c, day: c.publishedOn || "", region: c.region || "domestic", body: [c.titleKo, c.summary].filter(Boolean).join(" ") };
+}
+
+/** 후보 한 건의 AI 요약·번역 상태 */
+function candAiHtml(c) {
+  const foreign = c.origLang && c.origLang !== "ko";
+  const sum = c.summary
+    ? `<div class="cand-sum"><span class="tag ai">AI 요약 — 원문 확인 필요</span><p>${esc(c.summary)}</p></div>`
+    : c.aiTask === "summary"
+      ? `<p class="muted small">요약 준비 중이에요 (1시간 안에 채워져요).</p>`
+      : c.summaryNote
+        ? `<p class="muted small">${esc(c.summaryNote)}</p>`
+        : c.aiError && !c.aiTask && !c.aiError.startsWith("번역")
+          ? `<p class="muted small">요약하지 못했어요 (${esc(c.aiError)}). 원문을 열어 확인해 주세요.</p>`
+          : "";
+  let tr = "";
+  if (foreign) {
+    if (c.translation) tr = `<span class="tag ok">번역 완료${c.translationCut ? " (뒷부분 잘림)" : ""}</span> <span class="muted small">'가져오기'를 누르면 본문에 채워져요.</span>`;
+    else if (c.aiTask === "translate") tr = `<span class="tag muted">번역 대기 중</span> <span class="muted small">1시간 안에 채워져요. 나중에 '새로고침'을 눌러 주세요.</span>`;
+    else tr = `<button class="btn small" data-tr="${esc(c.id)}">번역 요청</button>`;
+    if (c.aiError && !c.aiTask && c.aiError.startsWith("번역")) tr += ` <span class="small error-text">번역하지 못했어요: ${esc(c.aiError)}</span>`;
+  }
+  return sum + (tr ? `<div class="cand-tr">${tr}</div>` : "");
+}
+
+function candItemHtml(c, have) {
+  const url = safeUrl(c.url);
+  const dup = have.has(c.url);
+  const showKo = c.titleKo && c.titleKo !== c.title;
+  const link = (t) => (url ? `<a class="cand-title" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(t)}</a>` : `<b>${esc(t)}</b>`);
+  return `<li class="cand">
+    <div class="cand-main">
+      <div class="ed-meta small"><span class="tag region-${c.region}">${REGIONS[c.region] || ""}</span>
+        <span class="muted">${esc(c.sourceName || "")}</span>
+        ${dup ? `<span class="tag ok">이미 보관함에 있음</span>` : ""}</div>
+      ${showKo ? `${link(c.titleKo)}<div class="muted small">원제: ${esc(c.title)}</div>` : link(c.title)}
+      ${candAiHtml(c)}
+    </div>
+    <div class="nowrap cand-acts">
+      <button class="btn small primary" data-imp="${esc(c.id)}">가져오기</button>
+      <button class="btn small ghost" data-dis="${esc(c.id)}">숨기기</button>
+    </div>
+  </li>`;
 }
 
 /** 처리한 후보를 기억해 둔 목록에서 뺀다 (다시 읽지 않음) */
@@ -571,9 +677,10 @@ async function renderCandidates(force = false) {
   const have = new Set(state.editorials.map((e) => e.sourceUrl).filter(Boolean));
   const cutoff = dateStr(new Date(Date.now() - CAND_OLD_DAYS * 86400000));
   const filter = { region: "all", q: "" };
+  const candOpen = (state.candOpen ||= new Set());
 
   box.innerHTML = `
-    <div class="bar"><h2>새 후보 <span class="muted small">— 매일 아침 자동 수집 (제목·날짜·링크)</span></h2>
+    <div class="bar"><h2>새 후보 <span class="muted small">— 매일 아침 자동 수집 · AI 요약</span></h2>
       <button class="btn ghost small" id="reloadCands">새로고침</button>
       <button class="btn ghost small" id="hideOld">${CAND_OLD_DAYS}일 지난 후보 숨기기</button></div>
     <div class="filter-bar">
@@ -585,7 +692,8 @@ async function renderCandidates(force = false) {
       <input type="search" id="cq" placeholder="제목 검색" aria-label="후보 검색" />
     </div>
     <div id="candList"></div>
-    <p class="muted small">'가져오기'를 누르면 제목·게재일·출처·링크가 채워진 입력창이 열려요. 본문 발췌·번역은 직접 넣어요. 수집 설정은 README의 '사설 후보 자동 수집'을 보세요.</p>`;
+    <p class="muted small">AI 요약은 글을 고르는 데 참고용이에요. 틀릴 수 있으니 수업에 쓰기 전에 원문을 확인해 주세요.
+      외국어 글은 '번역 요청'을 누르면 1시간 안에 전문 번역이 채워지고, '가져오기'를 누르면 본문 칸에 들어가요. 수집 설정은 README의 '사설 후보 자동 수집'을 보세요.</p>`;
 
   const draw = () => {
     const rows = filterEditorials(state.cands.map(candToRow), filter);
@@ -597,36 +705,23 @@ async function renderCandidates(force = false) {
       $("#candList").innerHTML = `<p class="empty">조건에 맞는 후보가 없어요.</p>`;
       return;
     }
-    $("#candList").innerHTML = groupByDay(rows)
-      .map(
-        (g) => `
-        <section class="day-group">
-          <h3 class="day-head">${esc(fmtDay(g.day))}</h3>
-          <ul class="cand-list">
-            ${g.items
-              .map((c) => {
-                const url = safeUrl(c.url);
-                const dup = have.has(c.url);
-                return `<li class="cand">
-                  <div>
-                    <div class="ed-meta small"><span class="tag region-${c.region}">${REGIONS[c.region] || ""}</span>
-                      <span class="muted">${esc(c.sourceName || "")}</span>
-                      ${dup ? `<span class="tag ok">이미 보관함에 있음</span>` : ""}</div>
-                    ${url ? `<a class="cand-title" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(c.title)}</a>` : esc(c.title)}
-                  </div>
-                  <div class="nowrap">
-                    <button class="btn small primary" data-imp="${esc(c.id)}">가져오기</button>
-                    <button class="btn small ghost" data-dis="${esc(c.id)}">숨기기</button>
-                  </div>
-                </li>`;
-              })
-              .join("")}
-          </ul>
-        </section>`
-      )
-      .join("");
+    $("#candList").innerHTML = treeHtml(
+      rows,
+      candOpen,
+      (m) =>
+        m.days
+          .map(
+            (g) => `<section class="day-group">
+              <h3 class="day-head">${esc(g.day ? fmtDay(g.day) : "날짜 없음")} <span class="muted small">${g.items.length}건</span></h3>
+              <ul class="cand-list">${g.items.map((c) => candItemHtml(c, have)).join("")}</ul>
+            </section>`
+          )
+          .join(""),
+      { expandAll: !!filter.q }
+    );
   };
   draw();
+  rememberToggles($("#candList"), candOpen, () => !!filter.q);
 
   $$("[data-cregion]").forEach(
     (b) =>
@@ -671,14 +766,33 @@ async function renderCandidates(force = false) {
       if (!c) return;
       renderEditorialForm(null, {
         cid: c.id,
-        title: c.title,
+        title: c.titleKo || c.title,
+        origTitle: c.titleKo && c.titleKo !== c.title ? c.title : "",
+        body: c.translation || "",
+        aiTranslated: !!c.translation,
         publishedOn: c.publishedOn,
         source: c.sourceName,
         sourceUrl: c.url,
         region: c.region,
         origLang: c.origLang,
-        bodyKind: c.bodyKind,
+        bodyKind: c.translation ? "translation" : c.bodyKind,
         license: c.license,
+      });
+      return;
+    }
+    const tr = ev.target.closest("[data-tr]");
+    if (tr) {
+      await busy(tr, async () => {
+        try {
+          await api.requestTranslation(tr.dataset.tr);
+          const c = state.cands.find((x) => x.id === tr.dataset.tr);
+          if (c) Object.assign(c, { aiTask: "translate", aiError: "" });
+          put("cands", state.cands); // 다시 읽지 않고 바뀐 것만 반영
+          toast("번역을 요청했어요. 1시간 안에 채워져요.");
+          draw();
+        } catch (er) {
+          toast(friendlyError(er, "requestTranslation"), "error");
+        }
       });
       return;
     }

@@ -1,19 +1,36 @@
 // 사설 후보 수집기 — GitHub Actions에서 실행한다 (.github/workflows/collect.yml).
-// 각 출처에서 최근 글의 제목·날짜·링크만 모아 Firestore candidates 컬렉션에 넣는다.
-// 이미 있는 후보는 건드리지 않는다(같은 글은 한 번만). 본문은 가져오지 않는다.
+//
+// MODE=collect (매일 아침): 각 출처에서 최근 글의 제목·날짜·링크를 모은다.
+//   이미 있는 후보는 건너뛰고(한 번 가져온 글은 다시 읽지 않음), 새 글만 본문을 읽어
+//   AI 요약(한국어 제목·핵심 주장·근거)을 붙여 candidates에 넣는다. 원문 본문은 저장하지 않는다.
+//   끝나면 아래 work도 한 번 한다.
+// MODE=work (1시간마다): 대기열(aiTask가 있는 후보)만 처리한다.
+//   aiTask=translate  교사가 '번역 요청'을 누른 글 → 전문 번역을 저장
+//   aiTask=summary    아침에 요약하지 못한 글(키 없음·일시 오류) → 다시 요약 (최대 3번)
+//   대기열이 비어 있으면 Firestore 읽기 1번으로 끝난다.
 //
 // 환경 변수
 //   FIREBASE_SERVICE_ACCOUNT  서비스 계정 JSON (GitHub Secrets에만 둔다. 저장소·로그에 남기지 않는다)
-//   DRY_RUN=1                 Firestore에 쓰지 않고 수집 결과만 출력
+//   ANTHROPIC_API_KEY         Claude API 키 (GitHub Secrets). 없으면 요약·번역 없이 제목·날짜·링크만 모은다
+//   DRY_RUN=1                 Firestore에 쓰지 않고 결과만 출력 (키가 있으면 요약 2건만 시험)
 //   RECENT_DAYS               며칠 안의 글만 넣을지 (기본 21)
 //
 // 추가 패키지 없이 Node 20 기본 기능(fetch, crypto)만 쓴다.
 import { createSign, createHash } from "node:crypto";
-import { SOURCES, recentOnly } from "./sources.mjs";
+import { pathToFileURL } from "node:url";
+import { SOURCES, recentOnly, extractArticleText, unreadableUrl } from "./sources.mjs";
+import { SUMMARY_MODEL, TRANSLATE_MODEL, summaryPrompt, translatePrompt, parseSummary, parseTranslation, callClaude } from "./ai.mjs";
 
+const MODE = process.env.MODE === "work" ? "work" : "collect";
 const DRY = process.env.DRY_RUN === "1";
 const DAYS = Number(process.env.RECENT_DAYS || 21);
+const AI_KEY = process.env.ANTHROPIC_API_KEY || "";
 const UA = "Mozilla/5.0 (compatible; saseol-collector/1.0; +https://github.com/liha4math/saseol)";
+const MAX_SUMMARY_PER_RUN = 40; // 하루 요약 상한 (비용 보호)
+const MAX_TRANSLATE_PER_RUN = 5; // 한 번 실행에 번역 상한
+const WORK_BATCH = 10; // 대기열에서 한 번에 가져올 수
+const MAX_TRIES = 3;
+const MIN_BODY = 200; // 이보다 짧으면 본문을 못 읽은 것으로 본다
 
 async function fetchText(url) {
   const ctrl = new AbortController();
@@ -77,65 +94,167 @@ export function candidateId(url) {
   return createHash("sha1").update(url).digest("hex").slice(0, 24);
 }
 
-function fieldsOf(src, it, nowIso) {
-  const s = (v) => ({ stringValue: String(v) });
+/** JS 값 → Firestore REST 값 */
+export function toValue(v) {
+  if (v === null || v === undefined) return { nullValue: null };
+  if (v instanceof Date) return { timestampValue: v.toISOString() };
+  if (typeof v === "boolean") return { booleanValue: v };
+  if (typeof v === "number") return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+  return { stringValue: String(v) };
+}
+
+/** Firestore REST 값 → JS 값 (필요한 종류만) */
+export function fromValue(v) {
+  if (!v) return undefined;
+  if ("stringValue" in v) return v.stringValue;
+  if ("integerValue" in v) return Number(v.integerValue);
+  if ("doubleValue" in v) return v.doubleValue;
+  if ("booleanValue" in v) return v.booleanValue;
+  if ("timestampValue" in v) return v.timestampValue;
+  return undefined;
+}
+
+function toFields(obj) {
+  const f = {};
+  for (const [k, v] of Object.entries(obj)) if (v !== undefined) f[k] = toValue(v);
+  return f;
+}
+
+export function baseFields(src, it, now) {
   return {
-    sourceId: s(src.id),
-    sourceName: s(src.name),
-    region: s(src.region),
-    origLang: s(src.origLang),
-    bodyKind: s(src.bodyKind),
-    license: s(src.license),
-    title: s(it.title.slice(0, 200)),
-    url: s(it.url.slice(0, 500)),
-    publishedOn: s(it.publishedOn),
-    publishedMonth: s(it.publishedOn.slice(0, 7)),
-    status: s("new"),
-    fetchedAt: { timestampValue: nowIso },
+    sourceId: src.id,
+    sourceName: src.name,
+    region: src.region,
+    origLang: src.origLang,
+    bodyKind: src.bodyKind,
+    license: src.license,
+    title: it.title.slice(0, 200),
+    url: it.url.slice(0, 500),
+    publishedOn: it.publishedOn,
+    publishedMonth: it.publishedOn.slice(0, 7),
+    status: "new",
+    fetchedAt: now,
   };
 }
 
-/** 없는 후보만 만든다 (exists:false 조건). 이미 있으면 그 글은 건너뛴다(읽기 없이 중복 제거). */
-async function writeCandidates(sa, rows) {
-  const token = await accessToken(sa);
-  const base = `projects/${sa.project_id}/databases/(default)/documents`;
-  const nowIso = new Date().toISOString();
-  let created = 0;
-  let existed = 0;
-  const failed = [];
-  for (let i = 0; i < rows.length; i += 400) {
-    const chunk = rows.slice(i, i + 400);
-    const res = await fetch(`https://firestore.googleapis.com/v1/${base}:batchWrite`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({
-        writes: chunk.map(({ src, it }) => ({
-          update: { name: `${base}/candidates/${candidateId(it.url)}`, fields: fieldsOf(src, it, nowIso) },
-          currentDocument: { exists: false },
-        })),
-      }),
-    });
-    if (!res.ok) throw new Error(`Firestore 쓰기 실패: HTTP ${res.status} ${(await res.text()).slice(0, 300)}`);
-    const out = await res.json();
-    (out.status || []).forEach((st, k) => {
-      if (!st.code) created++;
-      else if (st.code === 9 || st.code === 6) existed++; // FAILED_PRECONDITION / ALREADY_EXISTS
-      else failed.push(`${chunk[k].it.url}: code ${st.code} ${st.message || ""}`);
-    });
+class Store {
+  constructor(sa, token) {
+    this.root = `projects/${sa.project_id}/databases/(default)/documents`;
+    this.api = "https://firestore.googleapis.com/v1";
+    this.h = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    this.reads = 0;
+    this.justQueued = new Set();
   }
-  return { created, existed, failed };
+  name(id) {
+    return `${this.root}/candidates/${id}`;
+  }
+  async call(method, path, body) {
+    const res = await fetch(`${this.api}/${path}`, { method, headers: this.h, body: body && JSON.stringify(body) });
+    if (!res.ok) throw new Error(`Firestore ${method} 실패: HTTP ${res.status} ${(await res.text()).slice(0, 300)}`);
+    return res.json();
+  }
+  /** 이미 있는 후보 id (상태 필드만 읽음, 문서당 읽기 1회) */
+  async existing(ids) {
+    const have = new Set();
+    for (let i = 0; i < ids.length; i += 100) {
+      const chunk = ids.slice(i, i + 100);
+      const out = await this.call("POST", `${this.root}:batchGet`, { documents: chunk.map((id) => this.name(id)), mask: { fieldPaths: ["status"] } });
+      this.reads += chunk.length;
+      for (const r of out) if (r.found) have.add(r.found.name.split("/").pop());
+    }
+    return have;
+  }
+  /** 없는 후보만 만든다 (exists:false). 동시에 만들어진 것이 있으면 건너뛴다. */
+  async create(docs) {
+    let created = 0;
+    let existed = 0;
+    const failed = [];
+    for (let i = 0; i < docs.length; i += 400) {
+      const chunk = docs.slice(i, i + 400);
+      const out = await this.call("POST", `${this.root}:batchWrite`, {
+        writes: chunk.map((d) => ({ update: { name: this.name(d.id), fields: toFields(d.fields) }, currentDocument: { exists: false } })),
+      });
+      (out.status || []).forEach((st, k) => {
+        if (!st.code) created++;
+        else if (st.code === 9 || st.code === 6) existed++; // FAILED_PRECONDITION / ALREADY_EXISTS
+        else failed.push(`${chunk[k].fields.url}: code ${st.code} ${st.message || ""}`);
+      });
+    }
+    return { created, existed, failed };
+  }
+  /** 대기열: aiTask가 summary/translate인 후보 (비어 있어도 읽기 1회) */
+  async queue(n) {
+    const out = await this.call("POST", `${this.root}:runQuery`, {
+      structuredQuery: {
+        from: [{ collectionId: "candidates" }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: "aiTask" },
+            op: "IN",
+            value: { arrayValue: { values: [{ stringValue: "translate" }, { stringValue: "summary" }] } },
+          },
+        },
+        limit: n,
+      },
+    });
+    const docs = out.filter((r) => r.document).map((r) => {
+      const data = { id: r.document.name.split("/").pop() };
+      for (const [k, v] of Object.entries(r.document.fields || {})) data[k] = fromValue(v);
+      return data;
+    });
+    this.reads += Math.max(1, docs.length);
+    return docs;
+  }
+  /** 지정한 필드만 바꾼다. set에 없고 remove에 있는 필드는 지운다. */
+  async patch(id, set, remove = []) {
+    const paths = [...Object.keys(set).filter((k) => set[k] !== undefined), ...remove];
+    const q = paths.map((p) => `updateMask.fieldPaths=${encodeURIComponent(p)}`).join("&");
+    await this.call("PATCH", `${this.name(id)}?${q}&currentDocument.exists=true`, { fields: toFields(set) });
+  }
 }
 
-/* ───────── 실행 ───────── */
+/* ───────── 본문 읽기와 AI ───────── */
 
-async function main() {
-  let sa = null;
-  if (!DRY) {
-    const raw = process.env.FIREBASE_SERVICE_ACCOUNT;
-    if (!raw) throw new Error("FIREBASE_SERVICE_ACCOUNT 비밀값이 없습니다. README의 '사설 후보 자동 수집' 설정을 확인하세요.");
-    sa = JSON.parse(raw);
+async function readArticle(url) {
+  if (unreadableUrl(url)) return { text: "", kind: "none", description: "", why: "중계 주소라 본문을 읽을 수 없음" };
+  try {
+    return extractArticleText(await fetchText(url));
+  } catch (e) {
+    return { text: "", kind: "none", description: "", why: `본문 읽기 실패: ${e.message}`, transient: true };
   }
+}
 
+function readable(art) {
+  return art.text.length >= MIN_BODY;
+}
+
+/** 요약. 성공하면 저장할 필드, 본문이 없으면 note만. 일시 오류는 throw */
+async function summarize(meta, art) {
+  if (!readable(art)) {
+    if (art.transient) throw new Error(art.why); // 접속 실패는 나중에 다시
+    return { summaryNote: art.why || "본문을 읽지 못해 요약하지 못했어요" };
+  }
+  const p = summaryPrompt({ title: meta.title, origLang: meta.origLang, sourceName: meta.sourceName, text: art.text, description: art.description });
+  const r = await callClaude({ key: AI_KEY, model: SUMMARY_MODEL, ...p, maxTokens: 1200, timeoutMs: 90000 });
+  const s = parseSummary(r.text);
+  if (!s) throw new Error("요약 형식이 맞지 않음");
+  if (!s.readable) return { summaryNote: "본문을 거의 읽지 못했어요 (원문을 열어 확인)" };
+  return { titleKo: meta.origLang === "ko" ? undefined : s.titleKo || undefined, summary: s.summary, summaryModel: SUMMARY_MODEL, summarizedAt: new Date() };
+}
+
+async function translate(meta, art) {
+  const p = translatePrompt({ title: meta.title, origLang: meta.origLang, text: art.text });
+  const r = await callClaude({ key: AI_KEY, model: TRANSLATE_MODEL, ...p, maxTokens: 16000, timeoutMs: 300000 });
+  const t = parseTranslation(r.text);
+  if (!t) throw new Error("번역 결과가 비어 있음");
+  return { translation: t.translation, translationCut: t.cut || r.truncated, translationModel: TRANSLATE_MODEL, translatedAt: new Date(), ...(meta.titleKo ? {} : { titleKo: t.titleKo }) };
+}
+
+const short = (e) => String(e?.message || e).slice(0, 200);
+
+/* ───────── 매일 수집 ───────── */
+
+async function gather() {
   const rows = [];
   let problems = 0;
   for (const src of SOURCES) {
@@ -147,30 +266,142 @@ async function main() {
       problems++;
       console.log(`::warning title=${src.name} 수집 0건::${r.errors.join(" / ")}`);
     }
-    for (const it of recent) {
-      rows.push({ src, it });
-      if (DRY) console.log(`  - ${it.publishedOn} ${it.title} <${it.url}>`);
-    }
-  }
-
-  if (DRY) {
-    console.log(`(DRY_RUN) 쓰지 않음. 후보 ${rows.length}건`);
-  } else if (rows.length) {
-    const w = await writeCandidates(sa, rows);
-    console.log(`새 후보 ${w.created}건, 이미 있음 ${w.existed}건, 실패 ${w.failed.length}건`);
-    for (const f of w.failed) console.log(`  · ${f}`);
-    if (w.failed.length) process.exitCode = 1;
-  } else {
-    console.log("넣을 후보가 없어요.");
+    for (const it of recent) rows.push({ src, it, id: candidateId(it.url) });
   }
   if (problems === SOURCES.length) {
     console.log("::error::모든 출처에서 0건입니다. 네트워크나 페이지 구조를 확인하세요.");
     process.exitCode = 1;
   }
+  return rows;
 }
 
-main().catch((e) => {
-  // 비밀값이 로그에 나오지 않도록 메시지만 출력
-  console.log(`::error::${e.message}`);
-  process.exitCode = 1;
-});
+async function dryRun(rows) {
+  let tried = 0;
+  for (const { src, it } of rows) {
+    const art = await readArticle(it.url);
+    console.log(`  - ${it.publishedOn} [${src.id}] ${it.title}`);
+    console.log(`      본문 ${art.text.length}자 (${art.kind})${art.why ? ` ${art.why}` : ""}: ${art.text.slice(0, 80).replace(/\s+/g, " ")}`);
+    if (AI_KEY && tried < 2 && readable(art)) {
+      tried++;
+      try {
+        const s = await summarize({ title: it.title, origLang: src.origLang, sourceName: src.name }, art);
+        console.log(`      AI 요약 시험 → ${s.titleKo || ""}\n${(s.summary || s.summaryNote || "").replace(/^/gm, "        ")}`);
+      } catch (e) {
+        console.log(`      AI 요약 시험 실패: ${short(e)}`);
+      }
+    }
+  }
+  console.log(`(DRY_RUN) Firestore에 쓰지 않음. 후보 ${rows.length}건${AI_KEY ? "" : " · ANTHROPIC_API_KEY 없음(요약 시험 안 함)"}`);
+}
+
+async function collect(store) {
+  const rows = await gather();
+  if (!rows.length) return console.log("넣을 후보가 없어요.");
+  const have = await store.existing(rows.map((r) => r.id));
+  const fresh = rows.filter((r) => !have.has(r.id));
+  console.log(`이미 있는 후보 ${have.size}건은 건너뜀, 새 글 ${fresh.length}건`);
+  if (!AI_KEY && fresh.length) console.log("::notice::ANTHROPIC_API_KEY가 없어 요약 없이 넣어요. 키를 등록하면 1시간마다 작업에서 요약을 채워요.");
+
+  const docs = [];
+  let summarized = 0;
+  for (const { src, it, id } of fresh) {
+    const fields = baseFields(src, it, new Date());
+    if (AI_KEY && summarized < MAX_SUMMARY_PER_RUN) {
+      summarized++;
+      const art = await readArticle(it.url);
+      try {
+        Object.assign(fields, await summarize(fields, art));
+      } catch (e) {
+        console.log(`  · 요약 실패(다음에 다시): ${it.title} — ${short(e)}`);
+        Object.assign(fields, { aiTask: "summary", aiTries: 1, aiError: short(e) });
+      }
+    } else if (unreadableUrl(it.url)) {
+      fields.summaryNote = "중계 주소라 본문을 읽을 수 없어 요약하지 않았어요";
+    } else {
+      fields.aiTask = "summary";
+    }
+    docs.push({ id, fields });
+  }
+  const w = await store.create(docs);
+  docs.forEach((d) => d.fields.aiTask && store.justQueued.add(d.id));
+  console.log(`새 후보 ${w.created}건 (요약 ${docs.filter((d) => d.fields.summary).length}건), 동시에 생긴 것 ${w.existed}건, 실패 ${w.failed.length}건`);
+  for (const f of w.failed) console.log(`  · ${f}`);
+  if (w.failed.length) process.exitCode = 1;
+}
+
+/* ───────── 1시간마다: 번역 요청·요약 대기 ───────── */
+
+async function work(store, skip = new Set()) {
+  if (!AI_KEY) return console.log("ANTHROPIC_API_KEY가 없어 대기열 처리를 건너뜀");
+  const jobs = (await store.queue(WORK_BATCH)).filter((c) => !skip.has(c.id)); // 방금 실패한 글은 다음 시간에
+  if (!jobs.length) return console.log("대기열 비어 있음");
+  let translated = 0;
+  for (const c of jobs) {
+    const wantTr = c.aiTask === "translate" && c.origLang !== "ko";
+    if (wantTr && translated >= MAX_TRANSLATE_PER_RUN) continue; // 다음 실행에서
+    const set = {};
+    const remove = [];
+    let error = "";
+    const art = await readArticle(c.url);
+    if (!readable(art)) {
+      error = art.why || "본문을 읽지 못함";
+    } else {
+      if (!c.summary) {
+        try {
+          Object.assign(set, await summarize(c, art));
+        } catch (e) {
+          error = `요약: ${short(e)}`;
+        }
+      }
+      if (wantTr) {
+        translated++;
+        try {
+          Object.assign(set, await translate({ ...c, titleKo: c.titleKo || set.titleKo }, art));
+        } catch (e) {
+          error = `번역: ${short(e)}`;
+        }
+      }
+    }
+    const tries = Number(c.aiTries || 0) + 1;
+    const giveUp = (!readable(art) && !art.transient) || tries >= MAX_TRIES;
+    if (!error || giveUp) {
+      remove.push("aiTask", "aiTries");
+      if (error) set.aiError = error;
+      else remove.push("aiError");
+    } else {
+      Object.assign(set, { aiTries: tries, aiError: error });
+    }
+    await store.patch(c.id, set, remove);
+    console.log(`  · ${c.aiTask} ${c.title}: ${error ? (giveUp ? `포기 (${error})` : `다시 시도 예정 (${error})`) : "완료"}`);
+  }
+}
+
+/* ───────── 실행 ───────── */
+
+async function main() {
+  if (DRY) {
+    if (MODE === "work") return console.log("(DRY_RUN) 시험 실행에서는 대기열을 읽지 않아요.");
+    return dryRun(await gather());
+  }
+  const raw = process.env.FIREBASE_SERVICE_ACCOUNT;
+  if (!raw) {
+    const msg = "FIREBASE_SERVICE_ACCOUNT 비밀값이 없습니다. README의 '사설 후보 자동 수집' 설정을 확인하세요.";
+    // 1시간마다 실행은 실패 메일이 쌓이지 않도록 알림만 남긴다
+    if (MODE === "work") return console.log(`::notice::${msg}`);
+    throw new Error(msg);
+  }
+  const sa = JSON.parse(raw);
+  const store = new Store(sa, await accessToken(sa));
+  if (MODE === "collect") await collect(store);
+  await work(store, store.justQueued);
+  console.log(`Firestore 읽기 약 ${store.reads}회`);
+}
+
+// 테스트에서 import할 때는 실행하지 않는다
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((e) => {
+    // 비밀값이 로그에 나오지 않도록 메시지만 출력
+    console.log(`::error::${e.message}`);
+    process.exitCode = 1;
+  });
+}

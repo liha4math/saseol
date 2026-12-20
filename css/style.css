@@ -314,3 +314,29 @@ tr.dim td { color: #9aa1a9; }
 .cand { display: flex; justify-content: space-between; gap: 1rem; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.7rem 0.9rem; }
 .cand-title { font-weight: 700; }
 @media (max-width: 600px) { .cand { flex-direction: column; align-items: stretch; } }
+
+/* ───────── 연·월·일 나무, 후보 AI 요약 ───────── */
+.tree { display: grid; gap: 0.6rem; }
+.tree summary { cursor: pointer; padding: 0.45rem 0.2rem; list-style-position: inside; }
+.tree summary:hover { color: var(--ink); }
+.tree-year > summary { font-size: 1.05rem; border-bottom: 1px solid var(--line); }
+.tree-month { margin: 0.4rem 0 0.4rem 1rem; }
+.tree-month > summary { font-weight: 700; color: var(--ink-2); }
+.tree-body { margin: 0.4rem 0 0.8rem 0.4rem; overflow-x: auto; }
+.table .day-row th { background: #f6f7f9; text-align: left; font-size: 0.85rem; color: var(--ink-2); padding: 0.35rem 0.6rem; }
+.cand-main { min-width: 0; flex: 1; }
+.cand-sum { margin-top: 0.45rem; background: #f6f7f9; border-radius: 8px; padding: 0.5rem 0.7rem; }
+.cand-sum p { margin: 0.3rem 0 0; white-space: pre-line; font-size: 0.92rem; line-height: 1.55; }
+.cand-tr { margin-top: 0.45rem; }
+.cand-acts { align-self: flex-start; }
+.tag.ai { background: #e0e7ff; color: #3730a3; }
+.error-text { color: #b91c1c; }
+/* 달마다 따로 그린 표의 칸 너비를 맞춘다 */
+.tree .table { table-layout: fixed; width: 100%; min-width: 760px; }
+.tree .table th:nth-child(1) { width: 90px; }
+.tree .table th:nth-child(3) { width: 80px; }
+.tree .table th:nth-child(4) { width: 110px; }
+.tree .table th:nth-child(5) { width: 130px; }
+.tree .table th:nth-child(6) { width: 60px; }
+.tree .table th:nth-child(7) { width: 150px; }
+.tree .table .day-row th { width: auto; }

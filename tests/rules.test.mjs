@@ -221,3 +221,20 @@ test("사설 후보: 교사만 읽고 상태만 바꿈, 아무도 직접 만들�
   await assertFails(setDoc(doc(as("t1"), "candidates/c2"), { title: "직접", status: "new" }));
   await assertFails(deleteDoc(doc(as("t1"), "candidates/c1")));
 });
+
+test("사설 후보: 교사는 외국어 글에만 '번역 요청'을 걸 수 있고, 요약·번역 내용은 못 씀", async () => {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const f = ctx.firestore();
+    await setDoc(doc(f, "candidates/en1"), { title: "t", url: "https://x/1", status: "new", origLang: "en", summary: "요약" });
+    await setDoc(doc(f, "candidates/ko1"), { title: "t", url: "https://x/2", status: "new", origLang: "ko" });
+    await setDoc(doc(f, "candidates/done"), { title: "t", url: "https://x/3", status: "new", origLang: "zh", translation: "번역" });
+  });
+  const req = { aiTask: "translate", aiRequestedAt: serverTimestamp() };
+  await assertSucceeds(updateDoc(doc(as("t1"), "candidates/en1"), req));
+  await assertFails(updateDoc(doc(as("t1"), "candidates/ko1"), req)); // 한국어 글
+  await assertFails(updateDoc(doc(as("t1"), "candidates/done"), req)); // 이미 번역됨
+  await assertFails(updateDoc(doc(as("a"), "candidates/en1"), req)); // 학생
+  await assertFails(updateDoc(doc(as("t1"), "candidates/en1"), { aiTask: "summary", aiRequestedAt: serverTimestamp() }));
+  await assertFails(updateDoc(doc(as("t1"), "candidates/en1"), { ...req, translation: "교사가 직접" }));
+  await assertFails(updateDoc(doc(as("t1"), "candidates/en1"), { summary: "바꿈" }));
+});

@@ -88,6 +88,28 @@ export function groupByDay(list) {
     .map(([day, items]) => ({ day, items: items.sort((a, b) => String(a.title).localeCompare(String(b.title), "ko")) }));
 }
 
+/**
+ * 연 → 월 → 일 나무 모양으로 묶는다 (최신이 먼저). 날짜가 없는 항목은 year ''에 모인다.
+ * [{ year, count, months: [{ month: 'YYYY-MM', count, days: [{ day, items }] }] }]
+ */
+export function groupTree(list) {
+  const years = new Map();
+  for (const e of list) {
+    const day = isValidDateStr(e.day) ? e.day : "";
+    const y = day.slice(0, 4);
+    const m = day.slice(0, 7);
+    if (!years.has(y)) years.set(y, new Map());
+    const months = years.get(y);
+    if (!months.has(m)) months.set(m, []);
+    months.get(m).push(e);
+  }
+  const desc = (a, b) => (a < b ? 1 : a > b ? -1 : 0);
+  return [...years.keys()].sort(desc).map((year) => {
+    const months = [...years.get(year).entries()].sort((a, b) => desc(a[0], b[0])).map(([month, items]) => ({ month, count: items.length, days: groupByDay(items) }));
+    return { year, count: months.reduce((n, m) => n + m.count, 0), months };
+  });
+}
+
 /** 공개된 사설에서 보관함 색인 { 'YYYY-MM': 편수 } 를 만든다. */
 export function buildArchiveIndex(editorials) {
   const months = {};

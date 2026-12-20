@@ -110,9 +110,11 @@ def main():
             license:lic, title, url, publishedOn:d, publishedMonth:d.slice(0,7), status:'new', fetchedAt:new Date().toISOString()});
           localStorage.setItem('mockdb', JSON.stringify({teachers:{t1:{name:'교사'}},users:{},editorials:{},subs:{},answers:{},comments:{},
             candidates:{
-              c1: c('etnews','전자신문','domestic','ko','excerpt','수업 목적 이용(저작권법 제25조)','D램 공급가 고점에도 대비해야','https://m.etnews.com/20261207000123','2026-12-07'),
-              c2: c('moe','중국 교육부','china','zh','translation','저작권 보호 대상 아님(정부 문서)','教育部关于加强中小学体育工作的通知','http://www.moe.gov.cn/srcsite/A06/s3321/202612/t20261201_99.html','2026-12-01'),
-              c3: c('conversation','The Conversation','overseas','en','translation','CC BY-ND 4.0','Phones in class: what research says','https://theconversation.com/phones-in-class-123456','2026-12-15'),
+              c1: {...c('etnews','전자신문','domestic','ko','excerpt','수업 목적 이용(저작권법 제25조)','D램 공급가 고점에도 대비해야','https://m.etnews.com/20261207000123','2026-12-07'), aiTask:'summary'},
+              c2: {...c('moe','중국 교육부','china','zh','translation','저작권 보호 대상 아님(정부 문서)','教育部关于加强中小学体育工作的通知','http://www.moe.gov.cn/srcsite/A06/s3321/202612/t20261201_99.html','2026-12-01'),
+                   titleKo:'교육부, 초·중학교 체육 강화 통지', summary:'핵심 주장: 학교 체육 시간을 늘려야 한다\\n· 매일 2시간 신체 활동'},
+              c3: {...c('conversation','The Conversation','overseas','en','translation','CC BY-ND 4.0','Phones in class: what research says','https://theconversation.com/phones-in-class-123456','2026-12-15'),
+                   titleKo:'수업 중 휴대전화, 연구는 무엇을 말하나', summary:'핵심 주장: 휴대전화 제한은 효과가 섞여 있다', translation:'연구자들은 수업 중 휴대전화 사용이 집중을 떨어뜨린다고 본다.\\n\\n다만 효과는 학교마다 다르다.'},
               c4: c('oecd','OECD Education and Skills Today','overseas','en','translation','수업 목적 이용(저작권법 제25조)','An old post','https://oecdedutoday.com/old-post/', old),
               c5: c('etnews','전자신문','domestic','ko','excerpt','수업 목적 이용(저작권법 제25조)','이미 올린 글','https://example.com/editorial','2026-12-18'),
             }}));
@@ -177,7 +179,7 @@ def main():
         check("전문은 저작권 확인 체크 필요", "저작권 확인" in t.inner_text("#edErr"))
         t.check("input[name=fullOk]")
         t.click("#edForm button[type=submit]")
-        t.wait_for_selector("text=중국, 모든 학년에 AI 교육")
+        t.locator("b", has_text="중국, 모든 학년에 AI 교육").wait_for()
         check("활동 반 없으면 '읽기만'", t.locator("td >> text=읽기만").count() == 1)
 
         print("[교사] 게재일 없는 예전 사설 채우기")
@@ -194,6 +196,20 @@ def main():
         check("채운 뒤 안내 사라짐", t.locator("#fillDates").count() == 0)
         months = t.evaluate("JSON.parse(localStorage.getItem('mockdb')).meta.archive.months")
         check("색인: 2026-12·2026-09·2025-11", months == {"2026-12": 1, "2026-09": 1, "2025-11": 1})
+        check("사설 관리 나무: 연(2026·2025)과 일 묶음",
+              t.locator(".tree-year > summary", has_text="2026년").count() == 1
+              and t.locator(".tree-year > summary", has_text="2025년").count() == 1
+              and t.locator("tr.day-row", has_text="12월 18일").count() == 1)
+        check("사설 관리 나무: 최신 달과 방금 저장한 달만 펼침",
+              t.evaluate("document.querySelector('[data-k=\"m:2026-12\"]').open") is True
+              and t.evaluate("document.querySelector('[data-k=\"m:2025-11\"]').open") is True
+              and t.evaluate("document.querySelector('[data-k=\"m:2026-09\"]').open") is False)
+        t.click("[data-k='m:2025-11'] > summary")
+        t.click("[data-k='m:2026-09'] > summary")
+        t.click("#reloadEd")
+        t.wait_for_selector("[data-k='m:2025-11']")
+        check("접고 편 상태는 다시 그려도 유지", t.evaluate("document.querySelector('[data-k=\"m:2025-11\"]').open") is False
+              and t.evaluate("document.querySelector('[data-k=\"m:2026-09\"]').open") is True)
         t.screenshot(path=f"{SHOTS}/t1_editorials.png")
 
         print("[교사] 새 후보: 필터·가져오기·숨기기")
@@ -205,11 +221,34 @@ def main():
         t.click("[data-cregion=china]")
         check("구분 필터: 중국 1건", t.locator(".cand").count() == 1)
         t.click("[data-cregion=all]")
+        check("나무: 최신 달(12월) 펼침, 지난 달(11월) 접힘",
+              t.evaluate("document.querySelector('[data-k=\"m:2026-12\"]').open") is True
+              and t.evaluate("[...document.querySelectorAll('.tree-month')].filter(d => !d.open).length") >= 1)
+        check("AI 요약·한국어 제목·원제 표시",
+              t.locator(".cand", has_text="교육부, 초·중학교 체육 강화 통지").locator(".cand-sum", has_text="매일 2시간").count() == 1
+              and "원제: 教育部" in t.inner_text(".cand:has-text('체육 강화')"))
+        check("요약 대기 표시", t.locator(".cand", has_text="D램").locator("text=요약 준비 중").count() == 1)
+        t.screenshot(path=f"{SHOTS}/t3a_candidates_ai.png", full_page=True)
+        t.fill("#cq", "old post")
+        t.wait_for_timeout(100)
+        check("검색 중에는 모든 달을 펼침", t.locator(".cand", has_text="An old post").is_visible())
+        t.fill("#cq", "")
+        t.wait_for_timeout(100)
+        check("검색을 지우면 다시 최신 달만", not t.locator(".cand", has_text="An old post").is_visible())
+        r0 = t.evaluate("window.__mockReads")
+        t.click("[data-tr=c2]")
+        t.wait_for_selector(".cand:has-text('체육 강화') >> text=번역 대기 중")
+        check("번역 요청 저장 (aiTask=translate)", t.evaluate("JSON.parse(localStorage.getItem('mockdb')).candidates.c2.aiTask") == "translate")
+        check("번역 요청 뒤 목록을 다시 읽지 않음", t.evaluate("window.__mockReads") == r0)
+        check("한국어 글에는 번역 요청 버튼 없음", t.locator(".cand", has_text="D램").locator("[data-tr]").count() == 0)
         t.click("[data-imp=c3]")
         t.wait_for_selector("#edForm")
+        check("가져오기: AI 번역이 본문에, 한국어 제목, 안내",
+              t.input_value("input[name=title]") == "수업 중 휴대전화, 연구는 무엇을 말하나"
+              and t.input_value("textarea[name=body]").startswith("연구자들은")
+              and "AI 번역" in t.inner_text("#edForm .notice"))
         check("가져오기: 제목·날짜·출처·링크 채움",
-              t.input_value("input[name=title]") == "Phones in class: what research says"
-              and t.input_value("input[name=publishedOn]") == "2026-12-15"
+              t.input_value("input[name=publishedOn]") == "2026-12-15"
               and t.input_value("input[name=source]") == "The Conversation"
               and t.input_value("input[name=sourceUrl]") == "https://theconversation.com/phones-in-class-123456")
         check("가져오기: 구분·언어·본문 종류·이용 근거 채움",
@@ -429,7 +468,8 @@ def main():
         t.wait_for_timeout(300)
         check("삭제 거부 안내", "삭제할 수 없어요" in t.inner_text("#toast"))
         t.click("#back")
-        t.wait_for_selector("text=중국, 모든 학년에 AI 교육")
+        t.wait_for_selector("#tq")
+        t.fill("#tq", "모든 학년에")  # 접힌 지난 연도도 검색하면 펼쳐진다
         t.locator("tr", has_text="중국, 모든 학년에 AI 교육").locator("[data-edit]").click()
         t.wait_for_selector("#delEd")
         t.click("#delEd")

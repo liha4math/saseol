@@ -1,4 +1,5 @@
-// 사설 후보 수집: 출처별 목록 페이지·피드에서 제목·날짜·링크만 뽑는다 (본문은 가져오지 않음).
+// 사설 후보 수집: 출처별 목록 페이지·피드에서 제목·날짜·링크를 뽑는다.
+// 기사 본문 글자는 AI 요약·번역에 보낼 때만 뽑고, 원문 그대로 저장하지 않는다.
 // 이 파일은 네트워크 없이 테스트할 수 있는 순수 함수(파싱)와 출처 설정만 둔다.
 
 export const SOURCES = [
@@ -194,6 +195,45 @@ export function parseConversation(body, base) {
 export function parseOecd(body, base) {
   if (/<rss\b|<feed\b/i.test(body)) return parseFeed(body, base);
   return parseArticleCards(body, base, (h) => /oecdedutoday\.com\/[a-z0-9-]+\/?$/i.test(h));
+}
+
+/* ───────── 기사 본문 글자 뽑기 (AI 요약·번역에 보낼 용도. 저장하지 않음) ───────── */
+
+const NOISE_TAGS = ["script", "style", "noscript", "svg", "nav", "header", "footer", "aside", "form", "button", "select", "figure", "iframe"];
+const BOILER = /(copyright|all rights reserved|무단\s*전재|재배포\s*금지|cookie|subscribe|newsletter|版权所有|网站标识码|ICP备|related articles|sign up)/i;
+
+/** HTML에서 본문으로 보이는 문단만 뽑는다. 못 찾으면 페이지 전체 글자(메뉴 포함)를 돌려준다. */
+export function extractArticleText(html, maxChars = 20000) {
+  let h = String(html ?? "");
+  for (const t of NOISE_TAGS) h = h.replace(new RegExp(`<${t}\\b[\\s\\S]*?<\\/${t}>`, "gi"), " ");
+  h = h.replace(/<!--[\s\S]*?-->/g, " ");
+  // <article>이 있으면 가장 긴 것 안에서만 찾는다
+  const arts = h.match(/<article\b[\s\S]*?<\/article>/gi) || [];
+  const scope = arts.length ? arts.sort((a, b) => b.length - a.length)[0] : h;
+  const paras = (scope.match(/<p\b[^>]*>[\s\S]*?<\/p>/gi) || [])
+    .map((p) => textOf(p.replace(/<br\s*\/?>/gi, " ")))
+    .filter((t) => t.length >= 25 && !BOILER.test(t));
+  let text = paras.join("\n\n");
+  let kind = "paragraphs";
+  if (text.length < 200) {
+    // 문단(<p>)을 안 쓰는 사이트: <br>을 줄바꿈으로 보고 전체 글자를 쓴다 (AI에게 메뉴는 무시하라고 알림)
+    const body = /<body\b[\s\S]*<\/body>/i.exec(h)?.[0] || h;
+    text = body
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/(p|div|li|h\d|tr)>/gi, "\n")
+      .split("\n")
+      .map((l) => textOf(l))
+      .filter((l) => l.length >= 2)
+      .join("\n");
+    kind = "page";
+  }
+  const desc = decodeEntities(/<meta\b[^>]*(?:property|name)=["'](?:og:description|description)["'][^>]*content=["']([^"']*)["']/i.exec(html)?.[1] || "").trim();
+  return { text: text.slice(0, maxChars), kind, description: desc.slice(0, 500) };
+}
+
+/** 본문을 직접 읽을 수 없는 링크 (구글 뉴스 중계 주소 등) */
+export function unreadableUrl(url) {
+  return /^https?:\/\/news\.google\.com\//i.test(String(url));
 }
 
 /** 최근 days일 안의 글만 (오래된 글까지 매번 쓰지 않으려고) */

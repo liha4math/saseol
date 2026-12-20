@@ -163,6 +163,14 @@ export async function markCandidate(id, status, editorialId = "") {
   Object.assign(db.candidates[id], { status, editorialId, handledAt: now() });
   save(db);
 }
+export async function requestTranslation(id) {
+  if (!isT()) throw err("permission-denied");
+  const db = load();
+  const c = db.candidates[id];
+  if (!c || c.origLang === "ko" || c.translation) throw err("permission-denied");
+  Object.assign(c, { aiTask: "translate", aiRequestedAt: now() });
+  save(db);
+}
 export async function setPublishedOn(id, d) {
   if (!isT()) throw err("permission-denied");
   const db = load();

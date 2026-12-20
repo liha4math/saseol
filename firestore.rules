@@ -82,11 +82,18 @@ service cloud.firestore {
     // ───────── 사설 후보 (GitHub Actions 수집기가 서비스 계정으로 만든다. 규칙을 거치지 않음) ─────────
     match /candidates/{cid} {
       allow read: if isTeacher();
-      // 교사는 상태(가져옴·숨김)만 바꿀 수 있다
-      allow update: if isTeacher()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'editorialId', 'handledAt'])
-        && request.resource.data.status in ['new', 'imported', 'dismissed']
-        && strLen(request.resource.data.editorialId, 0, 100);
+      // 교사는 상태(가져옴·숨김)를 바꾸거나, 외국어 글에 '번역 요청'만 할 수 있다.
+      // 요약·번역 내용은 수집기(서비스 계정)만 쓴다.
+      allow update: if isTeacher() && (
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'editorialId', 'handledAt'])
+          && request.resource.data.status in ['new', 'imported', 'dismissed']
+          && strLen(request.resource.data.editorialId, 0, 100))
+        || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['aiTask', 'aiRequestedAt'])
+          && request.resource.data.aiTask == 'translate'
+          && request.resource.data.aiRequestedAt == request.time
+          && resource.data.origLang != 'ko'
+          && !('translation' in resource.data))
+      );
       allow create, delete: if false;
     }
 

@@ -24,8 +24,13 @@
 - 만드는 곳: GitHub Actions 수집기(`scripts/collect.mjs`, 서비스 계정). 앱에서는 만들거나 지울 수 없음
 - id: 원문 URL의 SHA-1 앞 24자 (같은 글 중복 방지)
 - 필드: sourceId, sourceName, region, origLang, bodyKind, license, title, url, publishedOn, publishedMonth, status(`new`/`imported`/`dismissed`), fetchedAt, editorialId·handledAt(교사가 처리할 때)
-- 읽기: 교사만 / 수정: 교사가 status·editorialId·handledAt만
-- 본문은 저장하지 않음
+- AI 필드 (수집기만 씀, 모두 선택):
+  - titleKo(한국어 제목), summary(≤1,800자, 줄바꿈으로 '핵심 주장/· 근거/수업 메모'), summaryModel, summarizedAt, summaryNote(본문을 못 읽어 요약하지 않은 이유)
+  - translation(≤30,000자, 문단은 빈 줄), translationCut(뒷부분 잘림), translationModel, translatedAt
+  - aiTask(`summary`/`translate`, 처리 대기열. 끝나면 지움), aiTries, aiError, aiRequestedAt
+- 읽기: 교사만 / 수정: 교사가 (가) status·editorialId·handledAt만, 또는 (나) 외국어(origLang≠ko)이고 아직 번역이 없는 후보에 `aiTask='translate'`·`aiRequestedAt`만
+- 원문 본문은 저장하지 않음 (요약·번역에 쓰고 버림)
+- 대기열 조회는 단일 필드 `aiTask in [...]` 이라 복합 색인이 필요 없음
 
 ### `meta/archive` — 보관함 색인
 - `months`: `{ "YYYY-MM": 공개 사설 편수 }`, `updatedAt`

@@ -88,8 +88,7 @@ test("safeFileName: 금지 문자 제거", () => {
 /* ───────── 보관함(archive.js) ───────── */
 import {
   isValidDateStr, dateStr, fmtDay, fmtMonth, withDefaults, groupByDay,
-  buildArchiveIndex, sameIndex, indexYears, filterEditorials,
-} from "../js/archive.js";
+  buildArchiveIndex, sameIndex, indexYears, filterEditorials, groupTree } from "../js/archive.js";
 
 test("isValidDateStr: 형식과 실제 날짜 모두 확인", () => {
   assert.ok(isValidDateStr("2026-12-18"));
@@ -203,4 +202,19 @@ test("invalidate·put: 접두어로 지우고, 값을 직접 바꾼다", async (
   assert.equal(await cached("sub:a", async () => "new"), "new");
   put("sub:a", "put");
   assert.equal(await cached("sub:a", async () => "never"), "put");
+});
+
+test("연·월·일 나무: 최신이 먼저, 날짜 없는 것은 따로", () => {
+  const t = groupTree([
+    { day: "2026-12-18", title: "나" },
+    { day: "2026-12-18", title: "가" },
+    { day: "2026-11-02", title: "다" },
+    { day: "2025-03-01", title: "라" },
+    { day: "", title: "마" },
+    { day: "2026-02-30", title: "바" }, // 없는 날짜
+  ]);
+  assert.deepEqual(t.map((y) => [y.year, y.count]), [["2026", 3], ["2025", 1], ["", 2]]);
+  assert.deepEqual(t[0].months.map((m) => [m.month, m.count]), [["2026-12", 2], ["2026-11", 1]]);
+  assert.deepEqual(t[0].months[0].days[0].items.map((e) => e.title), ["가", "나"]);
+  assert.deepEqual(groupTree([]), []);
 });

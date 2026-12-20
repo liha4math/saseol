@@ -243,6 +243,12 @@ export async function markCandidate(id, status, editorialId = "") {
   await updateDoc(doc(db, "candidates", id), { status, editorialId, handledAt: serverTimestamp() });
 }
 
+/** 외국어 후보에 '번역 요청'을 건다. 1시간마다 도는 수집기가 번역을 채운다. */
+export async function requestTranslation(id) {
+  need();
+  await updateDoc(doc(db, "candidates", id), { aiTask: "translate", aiRequestedAt: serverTimestamp() });
+}
+
 /** 게재일이 없는 예전 사설에 게재일만 채운다 (교사 확인 후). */
 export async function setPublishedOn(id, publishedOn) {
   need();
