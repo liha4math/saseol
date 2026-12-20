@@ -110,7 +110,7 @@ test("전자신문 대체 경로: 구글 뉴스 RSS에서 [사설]만, 끝의 ' 
 
 /* ───────── 본문 뽑기·AI 결과 검사 (요약·번역) ───────── */
 import { extractArticleText, unreadableUrl } from "../scripts/sources.mjs";
-import { parseSummary, parseTranslation, summaryPrompt, translatePrompt, callClaude } from "../scripts/ai.mjs";
+import { parseSummary, parseTranslation, summaryPrompt, translatePrompt, callGemini, listModels, pickModel } from "../scripts/ai.mjs";
 import { toValue, fromValue, baseFields, candidateId } from "../scripts/collect.mjs";
 
 test("본문 뽑기: <article> 안의 문단만, 메뉴·스크립트·저작권 문구 제외", () => {
@@ -167,20 +167,47 @@ test("AI에게 보내는 글: 기사는 <article> 안에 넣고 지시를 따르
   assert.match(translatePrompt({ title: "T", origLang: "zh", text: "x" }).system, /중국어/);
 });
 
-test("Claude API 호출: 헤더·본문 모양, 오류 시 키를 메시지에 넣지 않음", async () => {
+test("Gemini 호출: 키는 헤더로만, 본문 모양, 생각(thought) 부분 제외, 오류에 키 미노출", async () => {
   let seen;
   const fake = async (url, init) => {
     seen = { url, init };
-    return { ok: true, json: async () => ({ content: [{ type: "text", text: "안녕" }], stop_reason: "end_turn" }) };
+    return {
+      ok: true,
+      json: async () => ({ candidates: [{ content: { parts: [{ text: "생각", thought: true }, { text: "안녕" }] }, finishReason: "STOP" }] }),
+    };
   };
-  const r = await callClaude({ key: "sk-test", model: "m", system: "s", user: "u", maxTokens: 10, fetchImpl: fake });
+  const r = await callGemini({ key: "AIza-test", model: "gemini-3.5-flash", system: "s", user: "u", maxTokens: 10, json: true, fetchImpl: fake });
   assert.equal(r.text, "안녕");
   assert.equal(r.truncated, false);
-  assert.equal(seen.url, "https://api.anthropic.com/v1/messages");
-  assert.equal(seen.init.headers["x-api-key"], "sk-test");
-  assert.deepEqual(JSON.parse(seen.init.body).messages, [{ role: "user", content: "u" }]);
-  const bad = async () => ({ ok: false, status: 401, text: async () => "invalid x-api-key" });
-  await assert.rejects(callClaude({ key: "sk-secret", model: "m", system: "s", user: "u", maxTokens: 10, fetchImpl: bad }), (e) => /HTTP 401/.test(e.message) && !e.message.includes("sk-secret"));
+  assert.equal(seen.url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent");
+  assert.ok(!seen.url.includes("AIza"));
+  assert.equal(seen.init.headers["x-goog-api-key"], "AIza-test");
+  const body = JSON.parse(seen.init.body);
+  assert.deepEqual(body.systemInstruction, { parts: [{ text: "s" }] });
+  assert.deepEqual(body.contents, [{ role: "user", parts: [{ text: "u" }] }]);
+  assert.deepEqual(body.generationConfig, { maxOutputTokens: 10, responseMimeType: "application/json" });
+
+  const bad = async () => ({ ok: false, status: 429, text: async () => "quota exceeded" });
+  await assert.rejects(callGemini({ key: "AIza-secret", model: "m", system: "s", user: "u", maxTokens: 10, fetchImpl: bad }), (e) => /HTTP 429/.test(e.message) && !e.message.includes("AIza-secret"));
+  const blocked = async () => ({ ok: true, json: async () => ({ promptFeedback: { blockReason: "SAFETY" } }) });
+  await assert.rejects(callGemini({ key: "k", model: "m", system: "s", user: "u", maxTokens: 10, fetchImpl: blocked }), /거절함: SAFETY/);
+  const cut = async () => ({ ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: "반쯤" }] }, finishReason: "MAX_TOKENS" }] }) });
+  assert.equal((await callGemini({ key: "k", model: "m", system: "s", user: "u", maxTokens: 10, fetchImpl: cut })).truncated, true);
+  const empty = async () => ({ ok: true, json: async () => ({ candidates: [{ finishReason: "SAFETY" }] }) });
+  await assert.rejects(callGemini({ key: "k", model: "m", system: "s", user: "u", maxTokens: 10, fetchImpl: empty }), /비어 있음 \(SAFETY\)/);
+});
+
+test("Gemini 모델 고르기: 지정값 우선, 아니면 최신 flash (preview·lite 제외)", async () => {
+  const names = ["models/gemini-2.5-flash", "models/gemini-3.5-flash", "models/gemini-3.10-flash-lite", "models/gemini-3.8-flash-preview", "models/gemini-3.7-flash", "models/gemma-4"];
+  assert.equal(pickModel(names), "gemini-3.7-flash");
+  assert.equal(pickModel(names, "gemini-2.5-flash"), "gemini-2.5-flash");
+  assert.equal(pickModel(["models/gemini-3.10-flash", "models/gemini-3.9-flash"]), "gemini-3.10-flash");
+  assert.equal(pickModel([]), "");
+  const fake = async (url, init) => ({
+    ok: true,
+    json: async () => ({ models: [{ name: "models/gemini-3.5-flash", supportedGenerationMethods: ["generateContent"] }, { name: "models/text-embedding", supportedGenerationMethods: ["embedContent"] }] }),
+  });
+  assert.deepEqual(await listModels({ key: "k", fetchImpl: fake }), ["models/gemini-3.5-flash"]);
 });
 
 test("Firestore 값 변환과 후보 기본 필드", () => {

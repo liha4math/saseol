@@ -12,7 +12,8 @@
 //
 // 환경 변수
 //   FIREBASE_SERVICE_ACCOUNT  서비스 계정 JSON (GitHub Secrets에만 둔다. 저장소·로그에 남기지 않는다)
-//   ANTHROPIC_API_KEY         Claude API 키 (GitHub Secrets). 없으면 요약·번역 없이 제목·날짜·링크만 모은다
+//   GEMINI_API_KEY            Gemini API 키 (GitHub Secrets). 없으면 요약·번역 없이 제목·날짜·링크만 모은다
+//   GEMINI_MODEL              (선택) 쓸 Gemini 모델. 비우면 최신 flash 모델을 자동으로 고른다
 //   DRY_RUN=1                 Firestore에 쓰지 않고 결과만 출력 (키가 있으면 요약 2건만 시험)
 //   RECENT_DAYS               며칠 안의 글만 넣을지 (기본 21)
 //
@@ -20,12 +21,12 @@
 import { createSign, createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { SOURCES, recentOnly, extractArticleText, unreadableUrl } from "./sources.mjs";
-import { SUMMARY_MODEL, TRANSLATE_MODEL, summaryPrompt, translatePrompt, parseSummary, parseTranslation, callClaude } from "./ai.mjs";
+import { summaryPrompt, translatePrompt, parseSummary, parseTranslation, callGemini, listModels, pickModel } from "./ai.mjs";
 
 const MODE = ["work", "backfill"].includes(process.env.MODE) ? process.env.MODE : "collect";
 const DRY = process.env.DRY_RUN === "1";
 const DAYS = Number(process.env.RECENT_DAYS || 21);
-const AI_KEY = process.env.ANTHROPIC_API_KEY || "";
+const AI_KEY = process.env.GEMINI_API_KEY || "";
 const UA = "Mozilla/5.0 (compatible; saseol-collector/1.0; +https://github.com/liha4math/saseol)";
 const MAX_SUMMARY_PER_RUN = 40; // 하루 요약 상한 (비용 보호)
 const MAX_TRANSLATE_PER_RUN = 5; // 한 번 실행에 번역 상한
@@ -229,6 +230,23 @@ function readable(art) {
   return art.text.length >= MIN_BODY;
 }
 
+/** 이번 실행에서 쓸 Gemini 모델 (한 번만 고른다) */
+let chosenModel = null;
+async function aiModel() {
+  if (!chosenModel) {
+    chosenModel = (async () => {
+      const m = pickModel(process.env.GEMINI_MODEL ? [] : await listModels({ key: AI_KEY }), process.env.GEMINI_MODEL || "");
+      if (!m) throw new Error("쓸 수 있는 Gemini flash 모델을 찾지 못함 (GEMINI_MODEL로 지정하세요)");
+      console.log(`Gemini 모델: ${m}`);
+      return m;
+    })().catch((e) => {
+      chosenModel = null; // 다음 글에서 다시 시도
+      throw e;
+    });
+  }
+  return chosenModel;
+}
+
 /** 요약. 성공하면 저장할 필드, 본문이 없으면 note만. 일시 오류는 throw */
 async function summarize(meta, art) {
   if (!readable(art)) {
@@ -236,19 +254,21 @@ async function summarize(meta, art) {
     return { summaryNote: art.why || "본문을 읽지 못해 요약하지 못했어요" };
   }
   const p = summaryPrompt({ title: meta.title, origLang: meta.origLang, sourceName: meta.sourceName, text: art.text, description: art.description });
-  const r = await callClaude({ key: AI_KEY, model: SUMMARY_MODEL, ...p, maxTokens: 1200, timeoutMs: 90000 });
+  const model = await aiModel();
+  const r = await callGemini({ key: AI_KEY, model, ...p, maxTokens: 8192, json: true, timeoutMs: 120000 });
   const s = parseSummary(r.text);
   if (!s) throw new Error("요약 형식이 맞지 않음");
   if (!s.readable) return { summaryNote: "본문을 거의 읽지 못했어요 (원문을 열어 확인)" };
-  return { titleKo: meta.origLang === "ko" ? undefined : s.titleKo || undefined, summary: s.summary, summaryModel: SUMMARY_MODEL, summarizedAt: new Date() };
+  return { titleKo: meta.origLang === "ko" ? undefined : s.titleKo || undefined, summary: s.summary, summaryModel: model, summarizedAt: new Date() };
 }
 
 async function translate(meta, art) {
   const p = translatePrompt({ title: meta.title, origLang: meta.origLang, text: art.text });
-  const r = await callClaude({ key: AI_KEY, model: TRANSLATE_MODEL, ...p, maxTokens: 16000, timeoutMs: 300000 });
+  const model = await aiModel();
+  const r = await callGemini({ key: AI_KEY, model, ...p, maxTokens: 32768, timeoutMs: 300000 });
   const t = parseTranslation(r.text);
   if (!t) throw new Error("번역 결과가 비어 있음");
-  return { translation: t.translation, translationCut: t.cut || r.truncated, translationModel: TRANSLATE_MODEL, translatedAt: new Date(), ...(meta.titleKo ? {} : { titleKo: t.titleKo }) };
+  return { translation: t.translation, translationCut: t.cut || r.truncated, translationModel: model, translatedAt: new Date(), ...(meta.titleKo ? {} : { titleKo: t.titleKo }) };
 }
 
 const short = (e) => String(e?.message || e).slice(0, 200);
@@ -292,7 +312,7 @@ async function dryRun(rows) {
       }
     }
   }
-  console.log(`(DRY_RUN) Firestore에 쓰지 않음. 후보 ${rows.length}건${AI_KEY ? "" : " · ANTHROPIC_API_KEY 없음(요약 시험 안 함)"}`);
+  console.log(`(DRY_RUN) Firestore에 쓰지 않음. 후보 ${rows.length}건${AI_KEY ? "" : " · GEMINI_API_KEY 없음(요약 시험 안 함)"}`);
 }
 
 async function collect(store) {
@@ -301,7 +321,7 @@ async function collect(store) {
   const have = await store.existing(rows.map((r) => r.id));
   const fresh = rows.filter((r) => !have.has(r.id));
   console.log(`이미 있는 후보 ${have.size}건은 건너뜀, 새 글 ${fresh.length}건`);
-  if (!AI_KEY && fresh.length) console.log("::notice::ANTHROPIC_API_KEY가 없어 요약 없이 넣어요. 키를 등록하면 1시간마다 작업에서 요약을 채워요.");
+  if (!AI_KEY && fresh.length) console.log("::notice::GEMINI_API_KEY가 없어 요약 없이 넣어요. 키를 등록하면 1시간마다 작업에서 요약을 채워요.");
 
   const docs = [];
   let summarized = 0;
@@ -333,7 +353,7 @@ async function collect(store) {
 /* ───────── 1시간마다: 번역 요청·요약 대기 ───────── */
 
 async function work(store, skip = new Set()) {
-  if (!AI_KEY) return console.log("ANTHROPIC_API_KEY가 없어 대기열 처리를 건너뜀");
+  if (!AI_KEY) return console.log("GEMINI_API_KEY가 없어 대기열 처리를 건너뜀");
   const jobs = (await store.queue(WORK_BATCH)).filter((c) => !skip.has(c.id)); // 방금 실패한 글은 다음 시간에
   if (!jobs.length) return console.log("대기열 비어 있음");
   let translated = 0;
@@ -380,7 +400,7 @@ async function work(store, skip = new Set()) {
 /* ───────── 한 번만: 예전 후보에 요약 채우기 ───────── */
 
 async function backfill(store) {
-  if (!AI_KEY) throw new Error("ANTHROPIC_API_KEY 비밀값이 없어 요약을 채울 수 없습니다.");
+  if (!AI_KEY) throw new Error("GEMINI_API_KEY 비밀값이 없어 요약을 채울 수 없습니다.");
   const todo = (await store.listNew(300)).filter((c) => !c.summary && !c.summaryNote && !c.aiTask);
   console.log(`요약이 없는 후보 ${todo.length}건 (이번에 최대 ${MAX_SUMMARY_PER_RUN}건, 나머지는 1시간마다 작업이 처리)`);
   let n = 0;

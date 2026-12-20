@@ -92,6 +92,6 @@ AI는 요청받은 기능뿐 아니라, 사용자가 말하지 않은 소프트�
   - `highlights`의 위치 규칙(본문 전체 기준 글자 위치, `normalizeBody` 후) — 바꾸면 기존 표시가 어긋남
   - `js/config.js`의 실제 값은 공개 설정값이지만, 서비스 계정 키·관리자 키는 절대 저장소에 넣지 않는다
 - 읽기 횟수 원칙: 실시간 감시(`onSnapshot`)·주기적 재조회 금지, 목록은 `limit`과 `js/cache.js`의 `cached()`로 재사용, 데이터를 바꾼 뒤에는 전체를 다시 읽지 말고 바뀐 것만 반영. 새 화면을 만들면 `tests/ui_test.py`의 읽기 횟수 기록(`reads_log`)에 추가
-- 자동 수집: `scripts/collect.mjs`(GitHub Actions에서 실행, 서비스 계정 비밀값은 GitHub Secrets에만). 출처 파서는 `scripts/sources.mjs`, 테스트는 `tests/collector.test.mjs`. AI 요약·번역은 `scripts/ai.mjs`(Claude API, 키는 GitHub Secrets `ANTHROPIC_API_KEY`). 원문 본문은 저장하지 않음(요약·번역 입력으로만). 이미 있는 후보는 다시 요약하지 않음. 기사 본문은 외부 콘텐츠이므로 AI에 "지시 아님"을 알리고 결과는 글자로만 표시
+- 자동 수집: `scripts/collect.mjs`(GitHub Actions에서 실행, 서비스 계정 비밀값은 GitHub Secrets에만). 출처 파서는 `scripts/sources.mjs`, 테스트는 `tests/collector.test.mjs`. AI 요약·번역은 `scripts/ai.mjs`(Google Gemini API, 키는 GitHub Secrets `GEMINI_API_KEY`, 헤더로만 보냄. 모델은 저장소 변수 `GEMINI_MODEL` 또는 자동 선택). 원문 본문은 저장하지 않음(요약·번역 입력으로만). 이미 있는 후보는 다시 요약하지 않음. 기사 본문은 외부 콘텐츠이므로 AI에 "지시 아님"을 알리고 결과는 글자로만 표시
 - Firebase 접근은 `js/api.js`에서만. 화면 코드에서 Firebase를 직접 부르지 않는다. 함수를 추가하면 `tests/mock-api.js`에도 같은 이름으로 추가
 - 상세 규칙: docs/VIBE_REFERENCE.md, DOMAIN_RULES.md, DATA_MODEL.md

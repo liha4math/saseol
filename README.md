@@ -76,11 +76,12 @@
    - Name: `FIREBASE_SERVICE_ACCOUNT`
    - Secret: 내려받은 JSON 파일을 메모장으로 열어 **내용 전체**를 붙여 넣기 → Add secret
 3. 내려받은 JSON 파일은 컴퓨터에서 지워요 (GitHub에 안전하게 저장됐어요).
-4. **AI 요약·번역용 Claude API 키** (없으면 요약·번역 없이 제목·날짜·링크만 모아요)
-   - https://console.anthropic.com 에서 가입 → **Billing**에서 크레딧 충전 → **API Keys** → **Create Key**
-   - 같은 곳(**Limits**)에서 **월 사용 한도**를 정해 두면 안심이에요.
-   - GitHub 저장소 → Settings → Secrets and variables → Actions → New repository secret → Name: `ANTHROPIC_API_KEY`, Secret: 키(`sk-ant-`로 시작)
+4. **AI 요약·번역용 Gemini API 키** (없으면 요약·번역 없이 제목·날짜·링크만 모아요)
+   - https://aistudio.google.com 에 Google 계정으로 로그인 → **Get API key**(API 키) → 키 만들기
+   - GitHub 저장소 → Settings → Secrets and variables → Actions → New repository secret → Name: `GEMINI_API_KEY`, Secret: 키(`AIza`로 시작)
    - 이 키도 **채팅·메일·저장소에 올리지 마세요.**
+   - **무료 등급**에서는 보낸 내용이 Google 제품 개선에 쓰일 수 있어요. 보내는 것은 공개된 기사 본문과 지시문뿐이고, 학생 정보는 보내지 않아요. 원하지 않으면 AI Studio에서 결제(유료 등급)를 연결하세요.
+   - (선택) 모델을 직접 정하려면 같은 화면의 **Variables** 탭 → New repository variable → Name: `GEMINI_MODEL`, Value: 예) `gemini-2.5-flash`. 비워 두면 키로 쓸 수 있는 가장 최신 `gemini-버전-flash` 모델을 자동으로 골라요.
 5. 저장소 → **Actions** 탭 → '사설 후보 수집' → **Run workflow**
    - mode: `collect`(새 글 수집+요약) / `work`(번역 요청·요약 대기만 처리) / `backfill`(요약 기능 전에 들어온 후보에 요약 채우기, 키 등록 후 한 번만)
    - '시험 실행'을 체크하면 Firestore에 쓰지 않고 수집 결과와 기사 본문을 읽었는지만 기록에 보여줘요(키가 있으면 요약 2건 시험).
@@ -90,7 +91,7 @@
 - 같은 글은 여러 번 수집돼도 한 번만 들어가요. 최근 21일 안의 글만 봐요. 이미 있는 후보는 상태만 확인하고(읽기 1회) 본문·AI는 다시 쓰지 않아요.
 - 자동 실행: 매일 06:50쯤(수집) + 매시 23분쯤(번역 요청·요약 대기 처리). 대기열이 비어 있으면 읽기 1회로 끝나요. GitHub 사정으로 몇 분~수십 분 늦을 수 있어요.
 - 60일 동안 저장소에 변경이 없으면 GitHub가 자동 실행을 멈춰요. 메일이 오면 Actions 화면의 **Enable workflow**를 누르세요.
-- 요약은 Claude Haiku 5.5, 번역은 Claude Sonnet 5.5를 써요(바꾸려면 워크플로 환경 변수 `SUMMARY_MODEL`·`TRANSLATE_MODEL`). 비용 보호를 위해 하루 요약 40건, 한 번에 번역 5건까지만 해요. 요약에 실패하면 1시간마다 최대 3번 다시 해요.
+- 요약·번역 모두 Gemini flash 모델을 써요(실행 기록에 "Gemini 모델: …"으로 나와요). 무료 등급 한도를 넘지 않도록 하루 요약 40건, 한 번에 번역 5건까지만 해요. 요약·번역에 실패(한도 초과 포함)하면 1시간마다 최대 3번 다시 해요.
 - 구글 뉴스로 대신 모은 전자신문 글은 중계 주소라 본문을 읽을 수 없어 요약이 빠져요.
 - 전자신문은 GitHub 서버(해외)에서 접속이 막힐 때가 있어요. 그럴 땐 구글 뉴스 검색 결과로 대신 모으고, 링크가 구글 뉴스를 거쳐 전자신문으로 열려요.
 - 중국 교육부 목록에는 통계 공고·명단 같은 행정 문서도 섞여 있어요. 수업에 맞는 정책 문서만 골라 가져오세요.

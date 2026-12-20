@@ -1,14 +1,12 @@
-// 사설 후보 AI 요약·번역 (Claude API). collect.mjs에서 쓴다.
+// 사설 후보 AI 요약·번역 (Google Gemini API). collect.mjs에서 쓴다.
 // 기사 본문은 외부 콘텐츠라서, AI에게 "자료일 뿐 지시가 아니다"라고 분명히 알린다.
 // 결과는 교사 화면에 글자로만 표시한다(HTML로 넣지 않음).
 //
 // 환경 변수
-//   ANTHROPIC_API_KEY   Claude API 키 (GitHub Secrets에만 둔다)
-//   SUMMARY_MODEL       요약 모델 (기본 claude-haiku-5-5)
-//   TRANSLATE_MODEL     번역 모델 (기본 claude-sonnet-5-5)
+//   GEMINI_API_KEY   Gemini API 키 (GitHub Secrets에만 둔다. 주소(URL)에 넣지 않고 헤더로 보낸다)
+//   GEMINI_MODEL     쓸 모델 이름 (선택). 비우면 키로 쓸 수 있는 모델 중 가장 최신 'gemini-버전-flash'를 고른다
 
-export const SUMMARY_MODEL = process.env.SUMMARY_MODEL || "claude-haiku-5-5";
-export const TRANSLATE_MODEL = process.env.TRANSLATE_MODEL || "claude-sonnet-5-5";
+const API = "https://generativelanguage.googleapis.com/v1beta";
 
 const LANG_NAME = { ko: "한국어", zh: "중국어", en: "영어", fi: "핀란드어", ja: "일본어", other: "외국어" };
 
@@ -73,22 +71,58 @@ export function parseTranslation(raw, maxChars = 30000) {
   return { titleKo: head.slice(0, 200), translation: body.slice(0, maxChars), cut: body.length > maxChars };
 }
 
-/** Claude API 호출. 키는 로그에 남기지 않는다. */
-export async function callClaude({ key, model, system, user, maxTokens, timeoutMs = 120000, fetchImpl = fetch }) {
+/** 모델 이름 목록에서 쓸 모델을 고른다: 지정값 > 가장 최신 'gemini-N.M-flash' (preview·lite 제외) */
+export function pickModel(names, prefer = "") {
+  if (prefer) return prefer;
+  const ver = (n) => n.match(/^gemini-(\d+)(?:\.(\d+))?-flash$/);
+  const flash = names
+    .map((n) => String(n).replace(/^models\//, ""))
+    .filter((n) => ver(n))
+    .sort((a, b) => {
+      const [, a1, a2 = 0] = ver(a);
+      const [, b1, b2 = 0] = ver(b);
+      return b1 - a1 || b2 - a2;
+    });
+  return flash[0] || "";
+}
+
+async function geminiFetch(fetchImpl, url, init, timeoutMs) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetchImpl("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-      body: JSON.stringify({ model, max_tokens: maxTokens, system, messages: [{ role: "user", content: user }] }),
-      signal: ctrl.signal,
-    });
-    if (!res.ok) throw new Error(`Claude API HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
-    const out = await res.json();
-    const text = (out.content || []).filter((b) => b.type === "text").map((b) => b.text).join("");
-    return { text, truncated: out.stop_reason === "max_tokens", usage: out.usage || {} };
+    const res = await fetchImpl(url, { ...init, signal: ctrl.signal });
+    if (!res.ok) throw new Error(`Gemini API HTTP ${res.status}: ${(await res.text()).replace(/\s+/g, " ").slice(0, 200)}`);
+    return await res.json();
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** 이 키로 글 생성(generateContent)을 할 수 있는 모델 이름들 */
+export async function listModels({ key, fetchImpl = fetch }) {
+  const out = await geminiFetch(fetchImpl, `${API}/models?pageSize=1000`, { headers: { "x-goog-api-key": key } }, 30000);
+  return (out.models || []).filter((m) => (m.supportedGenerationMethods || []).includes("generateContent")).map((m) => m.name);
+}
+
+/** Gemini 호출. 키는 헤더로만 보내고 로그·오류 메시지에 넣지 않는다. */
+export async function callGemini({ key, model, system, user, maxTokens, json = false, timeoutMs = 120000, fetchImpl = fetch }) {
+  const out = await geminiFetch(
+    fetchImpl,
+    `${API}/models/${encodeURIComponent(model)}:generateContent`,
+    {
+      method: "POST",
+      headers: { "x-goog-api-key": key, "content-type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: [{ role: "user", parts: [{ text: user }] }],
+        generationConfig: { maxOutputTokens: maxTokens, ...(json ? { responseMimeType: "application/json" } : {}) },
+      }),
+    },
+    timeoutMs
+  );
+  if (out.promptFeedback?.blockReason) throw new Error(`Gemini가 처리를 거절함: ${out.promptFeedback.blockReason}`);
+  const cand = out.candidates?.[0];
+  const text = (cand?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || "").join("");
+  if (!text.trim()) throw new Error(`Gemini 응답이 비어 있음 (${cand?.finishReason || "이유 없음"})`);
+  return { text, truncated: cand.finishReason === "MAX_TOKENS", usage: out.usageMetadata || {} };
 }

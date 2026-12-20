@@ -109,3 +109,19 @@
 - 확인하지 못한 것: 실제 Claude API 호출(키 없음), 실제 Firestore의 batchGet·runQuery·PATCH(updateMask로 필드 삭제), 보안 규칙 테스트 실행(에뮬레이터 내려받기 막힘)
 - 남은 위험·후속 작업: AI 요약·번역 오류 가능(화면에 '원문 확인 필요' 표시), API 비용(하루 요약 40건·번역 5건/회 상한, 콘솔 월 한도 권장), 사이트 구조 변경 시 본문 추출 실패(요약 없이 '읽지 못함' 표시)
 - 다음 세션 인계: 사용자가 ANTHROPIC_API_KEY 등록 → 규칙 다시 게시 → mode=backfill 한 번 실행하면 기존 29건에 요약이 채워짐. 그 실행 기록으로 실제 API 동작을 확인할 것
+
+## 2026-12-20 — AI를 Claude API에서 Gemini API로 변경
+
+**시작**
+- Tier: 3 (외부 AI 서비스 교체, 비밀값 이름 변경)
+- 목표: 사용자 요청 — Claude API 대신 Gemini API로 요약·번역
+- 완료 기준: GEMINI_API_KEY만 등록하면 요약·번역이 동작, 기존 흐름(새 글만, 번역 요청, backfill) 그대로
+- 회귀 위험: 요약·번역 흐름, 비밀값 이름
+
+**완료**
+- 변경 파일: scripts/ai.mjs(callGemini·listModels·pickModel), scripts/collect.mjs, .github/workflows/collect.yml(GEMINI_API_KEY, vars.GEMINI_MODEL), tests/collector.test.mjs, README.md, AGENTS.md
+- 키는 주소가 아닌 `x-goog-api-key` 헤더로 보냄(로그·오류에 안 남게). 모델은 변수 GEMINI_MODEL 또는 models.list에서 최신 `gemini-N.M-flash` 자동 선택(공식 문서 예시와 가격표의 모델 이름이 서로 달라 하나로 고정하지 않음)
+- 확인한 것: `npm test` → 39/39 통과(요청 모양, 생각(thought) 부분 제외, 차단·빈 응답·잘림 처리, 오류에 키 미노출, 모델 고르기), 가짜 네트워크 시뮬레이션(수집·다음 날 건너뜀·번역 요청·모델 지정)
+- 확인하지 못한 것: 실제 Gemini API 호출(키 없음), 무료 등급 실제 한도
+- 남은 위험: 무료 등급은 보낸 내용이 Google 제품 개선에 쓰일 수 있음(공개 기사만 보냄), 무료 한도 초과 시 429 → 1시간마다 최대 3번 재시도 후 포기
+- 다음 세션 인계: 사용자가 GEMINI_API_KEY 등록 → 시험 실행(키 있으면 요약 2건 시험, 모델 이름 출력)으로 실제 동작 확인 → backfill
