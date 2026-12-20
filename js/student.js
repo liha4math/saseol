@@ -1,5 +1,6 @@
 // 학생 화면: 가입 신청 → 사설 목록 → 읽고 표시 → 주장·근거 정리 → 반론 → 내 생각 → 제출 → 친구 생각
 import * as api from "./api.js";
+import { cached, put } from "./cache.js";
 import { $, $$, esc, safeUrl, toast, friendlyError, fmtDate, STANCE, busy } from "./ui.js";
 import { HL_TYPES, normalizeBody, paragraphs, addHighlight, validHighlights, segments } from "./highlight.js";
 import {
@@ -35,6 +36,8 @@ const FIELD_LABEL = {
 };
 const FIELD_STEP = { claim: 2, evidence: 2, counter: 3, counterEvidence: 3, stance: 4, reason: 4 };
 const MAX_TEXT = 2000;
+const LATEST_PAGE = 12; // 첫 화면 최신 사설 수 ('더 보기'로 12편씩)
+const RESUBMIT_GAP_MS = 10 * 1000; // 다시 제출 최소 간격 (firestore.rules와 같은 값)
 
 /* ───────── 작성 중 내용 임시 저장 (이 기기에만) ───────── */
 
@@ -373,15 +376,23 @@ async function renderHome() {
   state.lastListHash = location.hash || "#";
   app.innerHTML = `${navTabs("home")}<p class="muted center pad">사설을 불러오는 중…</p>`;
   let latest, mine, subs;
+  const ck = state.profile.classKey;
   try {
-    [latest, mine] = await Promise.all([api.listLatest(30), api.listMyEditorials(state.profile.classKey)]);
-    latest = latest.map(withDefaults);
-    mine = mine.map(withDefaults);
-    // 활동 사설은 제출 상태를 함께 보여준다 (마감 안 된 것 + 최근 것 위주로 최대 8편)
-    mine.sort((a, b) => (a.day < b.day ? 1 : -1));
-    mine = mine.slice(0, 8);
-    const s = await Promise.all(mine.map((e) => api.getMySubmission(e.id).catch(() => null)));
+    // 5분 안에 다시 오면 기억해 둔 목록을 쓴다 (다시 읽지 않음)
+    let page;
+    [page, mine] = await Promise.all([
+      cached("latest", async () => {
+        const rows = await api.listLatest(LATEST_PAGE);
+        return { rows, hasMore: rows.length === LATEST_PAGE };
+      }),
+      cached(`mine:${ck}`, () => api.listMyEditorials(ck, 8)),
+    ]);
+    latest = page.rows.map(withDefaults);
+    mine = mine.map(withDefaults).sort((a, b) => (a.day < b.day ? 1 : -1));
+    // 활동 사설은 제출 상태를 함께 보여준다 (최근 8편)
+    const s = await Promise.all(mine.map((e) => cached(`sub:${e.id}`, () => api.getMySubmission(e.id)).catch(() => null)));
     subs = new Map(mine.map((e, i) => [e.id, s[i]]));
+    state.latestHasMore = page.hasMore;
   } catch (e) {
     if (token !== state.routeToken) return;
     app.innerHTML = navTabs("home");
@@ -405,13 +416,35 @@ async function renderHome() {
     <div class="bar"><h2>최신 사설</h2></div>
     ${filterBar()}
     <div id="latestList"></div>
-    <p class="center"><a class="btn" href="#archive">지난 사설은 보관함에서 →</a></p>`;
+    <p class="center actions-center">
+      <button class="btn" id="moreLatest" ${state.latestHasMore ? "" : "hidden"}>최신 사설 더 보기</button>
+      <a class="btn" href="#archive">보관함에서 찾기 →</a>
+    </p>`;
   if (!latest.length && !mine.length) {
     $("#latestList").innerHTML = `<p class="empty">아직 올라온 사설이 없어요. 선생님이 사설을 올리면 여기에 보여요.</p>`;
     return;
   }
   draw();
   wireFilters(draw);
+  const more = $("#moreLatest");
+  more.onclick = () =>
+    busy(more, async () => {
+      const last = latest[latest.length - 1];
+      if (!last?.publishedOn) return;
+      let rows;
+      try {
+        rows = await api.listLatest(LATEST_PAGE, { publishedOn: last.publishedOn, id: last.id });
+      } catch (e) {
+        toast(friendlyError(e, "listLatest more"), "error");
+        return;
+      }
+      const raw = [...latest, ...rows.map(withDefaults)];
+      latest = raw;
+      state.latestHasMore = rows.length === LATEST_PAGE;
+      put("latest", { rows: raw, hasMore: state.latestHasMore }); // 더 본 것까지 기억
+      more.hidden = !state.latestHasMore;
+      draw();
+    });
 }
 
 /* ───────── 보관함: 연 → 월 → 일 ───────── */
@@ -423,7 +456,7 @@ async function renderArchive(year, month) {
   app.innerHTML = `${navTabs("archive")}<p class="muted center pad">보관함을 불러오는 중…</p>`;
   let years;
   try {
-    years = indexYears(await api.getArchiveIndex());
+    years = indexYears(await cached("archiveIndex", () => api.getArchiveIndex()));
   } catch (e) {
     if (token !== state.routeToken) return;
     app.innerHTML = navTabs("archive");
@@ -477,13 +510,13 @@ async function renderArchive(year, month) {
       return false;
     }
   };
-  if (!(await load(() => api.listByMonth(month), "listByMonth"))) return;
+  if (!(await load(() => cached(`month:${month}`, () => api.listByMonth(month)), "listByMonth"))) return;
   draw();
   wireFilters(draw);
   const yearBtn = $("#yearAll");
   yearBtn.onclick = () =>
     busy(yearBtn, async () => {
-      if (!(await load(() => api.listByYear(y.year), "listByYear"))) return;
+      if (!(await load(() => cached(`year:${y.year}`, () => api.listByYear(y.year)), "listByYear"))) return;
       $("#archTitle").textContent = `${y.year}년 전체`;
       $$(".month-cell").forEach((c) => c.classList.remove("on"));
       yearBtn.hidden = true;
@@ -498,7 +531,10 @@ async function renderEditorial(eid) {
   app.innerHTML = `<p class="muted center pad">사설을 불러오는 중…</p>`;
   let editorial, submission;
   try {
-    [editorial, submission] = await Promise.all([api.getEditorial(eid), api.getMySubmission(eid)]);
+    [editorial, submission] = await Promise.all([
+      cached(`ed:${eid}`, () => api.getEditorial(eid)),
+      cached(`sub:${eid}`, () => api.getMySubmission(eid)),
+    ]);
   } catch (e) {
     if (token !== state.routeToken) return;
     app.innerHTML = `<section class="card narrow"><p class="error">${esc(friendlyError(e, "getEditorial"))}</p>
@@ -729,7 +765,7 @@ async function loadSetLinks(e) {
   const token = state.routeToken;
   let list;
   try {
-    list = (await api.listBySet(e.setName)).map(withDefaults).filter((x) => x.id !== e.id);
+    list = (await cached(`set:${e.setName}`, () => api.listBySet(e.setName))).map(withDefaults).filter((x) => x.id !== e.id);
   } catch (err) {
     console.error("[listBySet]", err);
     return;
@@ -1009,6 +1045,13 @@ async function submit() {
     return;
   }
 
+  // 같은 답안을 너무 빨리 다시 내지 않게 (보안 규칙에서도 10초 간격을 확인한다)
+  const lastAt = v.submission?.submittedAt?.getTime?.() ?? 0;
+  const wait = Math.ceil((lastAt + RESUBMIT_GAP_MS - Date.now()) / 1000);
+  if (wait > 0) {
+    errEl.textContent = `방금 제출했어요. ${wait}초 뒤에 다시 제출할 수 있어요.`;
+    return;
+  }
   try {
     await api.submitAnswer(v.eid, state.profile, a);
   } catch (e) {
@@ -1021,9 +1064,11 @@ async function submit() {
   $("#draftNotice")?.remove();
   try {
     v.submission = await api.getMySubmission(v.eid);
-  } catch {
-    v.submission = v.submission || { ...a, submittedAt: new Date() };
+  } catch (e) {
+    console.warn("[getMySubmission after submit]", e);
+    v.submission = { ...(v.submission || {}), ...a, submittedAt: new Date() };
   }
+  put(`sub:${v.eid}`, v.submission); // 목록의 '제출함' 표시가 바로 반영되게
   $("#submitBtn").textContent = "다시 제출하기";
   $("#saveState").textContent = "제출 완료. 마감 전까지 고쳐서 다시 제출할 수 있어요.";
   toast("제출했어요! 이제 친구들의 생각을 볼 수 있어요.", "ok");

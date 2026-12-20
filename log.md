@@ -58,3 +58,18 @@
 - 확인하지 못한 것: 규칙 실행 테스트(에뮬레이터 차단 지속), 실제 Google 로그인·Firebase 동작(Pages 미활성)
 - 남은 위험: Spark 요금제에서는 Google 로그인 시도 자체를 막지 못함(인증 사용자 목록에 남음, 권한은 없음)
 - 다음 세션 인계: Pages 활성화 여부 사용자 답 대기, 바뀐 firestore.rules를 콘솔에 다시 게시해야 함, 교사 2계정 UID를 teachers에 등록
+
+## 2026-12-20 — Firestore 읽기·쓰기 절약
+
+**시작**
+- Tier: 3 (보안 규칙에 재제출 간격 추가, 색인 추가)
+- 목표: 학생·사설이 늘어도 하루 무료 한도(읽기 5만·쓰기 2만)를 넘지 않게
+- 발견한 문제: 첫 화면 복귀마다 최신 30편 재조회, '우리 반 활동'이 누적 전체 조회, 교사 화면이 열 때마다 모든 사설+사설별 제출 수 조회, 승인할 때마다 전체 명단 재조회, 재제출 횟수 제한 없음
+
+**완료**
+- 변경 파일: js/cache.js(새), js/api.js(listLatest 페이지, listMyEditorials 최근 n편, listPendingUsers), js/student.js, js/teacher.js, firestore.rules(재제출 10초), firestore.indexes.json(색인 3번), tests/, README.md, AGENTS.md, TEST_PLAN.md
+- 확인한 것: `npm test` 21/21, `python3 tests/ui_test.py` 77/77
+  - 가짜 백엔드 읽기 수: 학생 첫 화면 8, 사설 첫 열기 3, 목록 왕복 후 같은 사설 다시 열기 0, 교사 탭 왕복 1(대기 명단), 2명 승인 1
+  - 최신 '더 보기' 12편씩·중복 없음, 10초 안 재제출 막힘(가짜 백엔드)
+- 확인하지 못한 것: 규칙 실행 테스트(에뮬레이터 차단), 실제 Firestore에서 documentId 정렬 커서와 색인 3번
+- 남은 위험: 댓글은 횟수 제한 없음(300자 제한만), 교사가 다른 기기에서 바꾼 내용은 '새로고침'이 필요

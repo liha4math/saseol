@@ -24,6 +24,8 @@ import {
   getDocs,
   orderBy,
   limit,
+  startAfter,
+  documentId,
   getCountFromServer,
   writeBatch,
   serverTimestamp,
@@ -132,6 +134,13 @@ export async function listUsers() {
   return qs.docs.map(plain);
 }
 
+/** 승인 대기 학생만 (대기 명단은 자주 바뀌므로 매번 새로 읽되, 대기 인원만큼만 읽는다). */
+export async function listPendingUsers() {
+  need();
+  const qs = await getDocs(query(collection(db, "users"), where("status", "==", "pending")));
+  return qs.docs.map(plain);
+}
+
 export async function setUserStatus(userId, status) {
   need();
   await updateDoc(doc(db, "users", userId), { status, statusAt: serverTimestamp() });
@@ -172,10 +181,21 @@ function editorialPayload(d) {
 
 /* 보관함 조회: 모두 published == true 조건을 넣어야 보안 규칙이 허용한다. */
 
-export async function listLatest(n = 30) {
+/**
+ * 최신 사설 n편. after({publishedOn, id})를 주면 그 다음부터 ('더 보기').
+ * 정렬: 게재일 내림차순 → 문서 ID 내림차순 (같은 날 여러 편도 빠짐없이 이어 읽기 위해).
+ */
+export async function listLatest(n = 12, after = null) {
   need();
-  const q = query(collection(db, "editorials"), where("published", "==", true), orderBy("publishedOn", "desc"), limit(n));
-  return (await getDocs(q)).docs.map(plain);
+  const parts = [
+    collection(db, "editorials"),
+    where("published", "==", true),
+    orderBy("publishedOn", "desc"),
+    orderBy(documentId(), "desc"),
+  ];
+  if (after) parts.push(startAfter(after.publishedOn, after.id));
+  parts.push(limit(n));
+  return (await getDocs(query(...parts))).docs.map(plain);
 }
 
 export async function listByMonth(ym) {
@@ -215,15 +235,20 @@ export async function setPublishedOn(id, publishedOn) {
 }
 
 /** 학생용: 우리 반이 활동 배정 반인 공개 사설. */
-export async function listMyEditorials(classKey) {
+export async function listMyEditorials(classKey, n = 8) {
   need();
-  const q = query(
-    collection(db, "editorials"),
-    where("published", "==", true),
-    where("classes", "array-contains", classKey)
-  );
-  const qs = await getDocs(q);
-  return qs.docs.map(plain);
+  const base = [collection(db, "editorials"), where("published", "==", true), where("classes", "array-contains", classKey)];
+  try {
+    // 최근 n편만 읽는다 (복합 색인: published + classes(배열) + publishedOn 내림차순)
+    const q = query(...base, orderBy("publishedOn", "desc"), limit(n));
+    return (await getDocs(q)).docs.map(plain);
+  } catch (e) {
+    if (e.code !== "failed-precondition") throw e;
+    // 색인이 아직 없을 때: 예전 방식(전부 읽기)으로 대신 보여주고, 콘솔에 색인이 필요하다고 남긴다.
+    console.warn("[listMyEditorials] 색인이 없어 전체를 읽었어요. README의 색인 3번을 만들어 주세요.", e.message);
+    const all = (await getDocs(query(...base))).docs.map(plain);
+    return all.sort((a, b) => String(b.publishedOn || "").localeCompare(String(a.publishedOn || ""))).slice(0, n);
+  }
 }
 
 export async function listAllEditorials() {

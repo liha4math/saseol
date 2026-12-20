@@ -27,6 +27,7 @@ BODY = """정부가 내년부터 고등학교 휴대전화 사용을 수업 시�
 물론 비상 연락이 필요한 경우가 있다. 학교는 이를 위한 별도 창구를 마련해야 한다."""
 
 results = []
+reads_log = []
 
 
 def check(name, cond):
@@ -172,8 +173,7 @@ def main():
           db.editorials.old1 = {title:'예전 사설', source:'전자신문', sourceUrl:'', body:'예전 본문입니다.', classes:['1-3'],
             published:true, dueAt:null, createdAt:'2026-09-01T03:00:00.000Z', updatedAt:'2026-09-01T03:00:00.000Z'};
           localStorage.setItem('mockdb', JSON.stringify(db)); }""")
-        t.click("button[data-tab=users]")
-        t.click("button[data-tab=editorials]")
+        t.click("#reloadEd")  # 다른 곳에서 바뀐 데이터는 '새로고침'으로 불러온다
         t.wait_for_selector("#fillDates")
         check("게재일 없음 안내", "1편" in t.inner_text(".notice"))
         t.click("#fillDates")
@@ -183,6 +183,16 @@ def main():
         months = t.evaluate("JSON.parse(localStorage.getItem('mockdb')).meta.archive.months")
         check("색인: 2026-12·2026-09·2025-11", months == {"2026-12": 1, "2026-09": 1, "2025-11": 1})
         t.screenshot(path=f"{SHOTS}/t1_editorials.png")
+
+        print("[읽기 횟수] 교사 화면 탭 이동은 다시 읽지 않음")
+        r0 = t.evaluate("window.__mockReads")
+        t.click("button[data-tab=users]")
+        t.wait_for_selector(".seg")
+        t.click("button[data-tab=editorials]")
+        t.wait_for_selector("#edTable")
+        r1 = t.evaluate("window.__mockReads")
+        reads_log.append(("교사: 사설 관리 ↔ 가입 승인 탭 왕복", r1 - r0))
+        check("교사 탭 왕복: 대기 명단만 읽음 (대기 0명 → 1건)", r1 - r0 <= 1)
 
         print("[학생 A] 가입 신청")
         a = new_page(ctx, "stuA")
@@ -199,13 +209,18 @@ def main():
         t.click("button[data-tab=users]")
         t.wait_for_selector("text=김하늘")
         check("대기 배지 2", t.inner_text("#pendingBadge") == "2")
+        r0 = t.evaluate("window.__mockReads")
         t.click("#approveAll")
         t.wait_for_selector("text=해당하는 학생이 없어요")
+        reads_log.append(("교사: 대기 학생 2명 모두 승인", t.evaluate("window.__mockReads") - r0))
+        check("승인 뒤 전체 명단 다시 읽지 않음 (대기 확인 1건)", t.evaluate("window.__mockReads") - r0 <= 1)
         check("모두 승인 후 대기 0", "대기 0" in t.inner_text(".seg"))
 
         print("[학생 A] 읽고 표시하고 쓰기")
+        a.evaluate("window.__mockReads = 0")
         a.click("#refresh")
         a.wait_for_selector(".ed-item")
+        reads_log.append(("학생: 첫 화면 처음 열기 (사설 3편)", a.evaluate("window.__mockReads")))
         check("첫 화면에 '우리 반 활동'", "우리 반 활동" in a.inner_text(".mine-box"))
         check("최신 사설 3편 (날짜별)", a.locator("#latestList .ed-item").count() == 3)
         check("최신 사설 날짜 순서", a.locator(".day-head").first.inner_text().startswith("2026년 12월 18일"))
@@ -218,8 +233,17 @@ def main():
         a.fill("#q", "")
         a.wait_for_timeout(300)
         a.screenshot(path=f"{SHOTS}/s0_home.png")
+        r0 = a.evaluate("window.__mockReads")
         a.click(".mine-box .ed-item >> text=수업 중 휴대전화")
         a.wait_for_selector("#edBody p")
+        reads_log.append(("학생: 사설 열기 (첫 방문)", a.evaluate("window.__mockReads") - r0))
+        r0 = a.evaluate("window.__mockReads")
+        a.click(".crumb a")
+        a.wait_for_selector("#latestList .ed-item")
+        a.click(".mine-box .ed-item >> text=수업 중 휴대전화")
+        a.wait_for_selector("#edBody p")
+        reads_log.append(("학생: 목록으로 돌아갔다가 같은 사설 다시 열기", a.evaluate("window.__mockReads") - r0))
+        check("목록 왕복·같은 사설 다시 열기 읽기 0건", a.evaluate("window.__mockReads") - r0 == 0)
         check("출처 카드·원문 링크", a.locator(".source-card >> text=원문 링크 열기").count() == 1)
         check("경고 문구", "수업 목적으로만" in a.inner_text(".copy-warning"))
         check("세트의 다른 글 링크", a.locator("#setLinks .set-link").count() == 1)
@@ -382,6 +406,25 @@ def main():
         check("마감 후 제출 버튼 잠김", a.is_disabled("#submitBtn"))
         check("마감 후 표시 버튼 숨김", a.is_hidden(".hl-btn.claim"))
 
+        print("[최신 사설 더 보기] 12편씩")
+        b.evaluate("""() => { const db = JSON.parse(localStorage.getItem('mockdb'));
+          for (let i = 1; i <= 14; i++) { const d = '2026-11-' + String(i).padStart(2,'0');
+            db.editorials['bulk' + i] = {title:'추가 사설 ' + i, source:'전자신문', sourceUrl:'', body:'본문 ' + i, classes:[], published:true,
+              dueAt:null, publishedOn:d, publishedMonth:'2026-11', publishedYear:'2026', region:'domestic', createdAt:'2026-11-20T00:00:00.000Z'}; }
+          localStorage.setItem('mockdb', JSON.stringify(db)); }""")
+        b.goto(BASE + "/index.html")
+        b.reload()
+        b.wait_for_selector("#latestList .ed-item")
+        check("첫 화면은 12편", b.locator("#latestList .ed-item").count() == 12)
+        check("'더 보기' 버튼 보임", b.is_visible("#moreLatest"))
+        b.click("#moreLatest")
+        b.wait_for_timeout(300)
+        total = b.evaluate("Object.values(JSON.parse(localStorage.getItem('mockdb')).editorials).filter(e => e.published && e.publishedOn).length")
+        check(f"더 보기 후 전체 {total}편", b.locator("#latestList .ed-item").count() == total)
+        check("더 이상 없으면 버튼 숨김", b.is_hidden("#moreLatest"))
+        titles = b.locator("#latestList .ed-title").all_inner_texts()
+        check("더 보기 후 제목 중복 없음", len(titles) == len(set(titles)))
+
         print("[화면] 휴대폰 크기")
         m = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
         m.route("**/js/api.js", lambda r: r.fulfill(body=MOCK, content_type="text/javascript"))
@@ -405,6 +448,9 @@ def main():
         browser.close()
     httpd.shutdown()
 
+    print("\n화면별 읽기 횟수 (가짜 백엔드 기준, 문서 수)")
+    for name, n in reads_log:
+        print(f"  {n:>4}  {name}")
     failed = [n for n, ok in results if not ok]
     print(f"\n결과: {len(results) - len(failed)}/{len(results)} 통과")
     for n in failed:

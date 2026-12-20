@@ -168,3 +168,39 @@ test("filterEditorials: 구분과 여러 검색어(모두 포함)", () => {
   assert.equal(filterEditorials(list, { region: "overseas" }).length, 0);
   assert.equal(filterEditorials(list).length, 2);
 });
+
+/* ───────── 읽기 기억(cache.js) ───────── */
+import { cached, invalidate, put } from "../js/cache.js";
+
+test("cached: 시간 안에는 다시 부르지 않고, 지나면 다시 부른다", async () => {
+  let calls = 0;
+  let t = 1000;
+  const now = () => t;
+  const fn = async () => ++calls;
+  assert.equal(await cached("k1", fn, 100, now), 1);
+  assert.equal(await cached("k1", fn, 100, now), 1);
+  t += 150;
+  assert.equal(await cached("k1", fn, 100, now), 2);
+});
+
+test("cached: 동시에 두 번 불러도 한 번만 읽고, 실패는 기억하지 않는다", async () => {
+  let calls = 0;
+  const slow = () => new Promise((r) => setTimeout(() => r(++calls), 10));
+  const [a, b] = await Promise.all([cached("k2", slow), cached("k2", slow)]);
+  assert.equal(a, 1);
+  assert.equal(b, 1);
+  let fails = 0;
+  await assert.rejects(cached("k3", async () => { fails++; throw new Error("x"); }));
+  assert.equal(await cached("k3", async () => "ok"), "ok");
+  assert.equal(fails, 1);
+});
+
+test("invalidate·put: 접두어로 지우고, 값을 직접 바꾼다", async () => {
+  let n = 0;
+  await cached("sub:a", async () => ++n);
+  await cached("sub:b", async () => ++n);
+  invalidate("sub:");
+  assert.equal(await cached("sub:a", async () => "new"), "new");
+  put("sub:a", "put");
+  assert.equal(await cached("sub:a", async () => "never"), "put");
+});

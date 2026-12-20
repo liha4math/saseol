@@ -1,5 +1,6 @@
 // 교사 화면: 사설 관리 / 가입 승인 / 제출물·피드백·CSV·댓글 관리
 import * as api from "./api.js";
+import { cached, invalidate, put } from "./cache.js";
 import { $, $$, esc, safeUrl, toast, friendlyError, fmtDate, fmtDateFull, STANCE, busy } from "./ui.js";
 import { HL_TYPES, normalizeBody, paragraphs, validHighlights, segments } from "./highlight.js";
 import { toCsv, safeFileName } from "./csv.js";
@@ -123,10 +124,31 @@ function renderShell() {
   refreshPendingBadge();
 }
 
+/** 학생 명단은 한 번 읽고 기억한다. 승인·정지·삭제는 화면 쪽 명단을 직접 고쳐서 다시 읽지 않는다. */
+async function loadUsers(force = false) {
+  if (force) invalidate("users");
+  state.users = await cached("users", () => api.listUsers());
+  return state.users;
+}
+
+/** 새 가입 신청은 대기 명단만 새로 읽어 기억한 명단에 합친다 (전체 명단을 다시 읽지 않음). */
+async function mergePending() {
+  const pend = await api.listPendingUsers();
+  const ids = new Set(pend.map((u) => u.id));
+  // 기억한 명단에서 '대기'였는데 이제 없는 학생(본인이 신청 취소 등)은 뺀다
+  state.users = state.users.filter((u) => u.status !== "pending" || ids.has(u.id));
+  const byId = new Map(state.users.map((u) => [u.id, u]));
+  for (const u of pend) byId.set(u.id, u);
+  state.users = [...byId.values()];
+  put("users", state.users);
+}
+
 async function refreshPendingBadge() {
   try {
-    state.users = await api.listUsers();
-  } catch {
+    await loadUsers();
+    await mergePending();
+  } catch (e) {
+    console.warn("[refreshPendingBadge]", e);
     return;
   }
   const n = state.users.filter((u) => u.status === "pending").length;
@@ -152,33 +174,55 @@ function byDayDesc(a, b) {
   return (b.createdAt?.getTime?.() ?? 0) - (a.createdAt?.getTime?.() ?? 0);
 }
 
-async function loadEditorials() {
+const COUNT_FIRST = 20; // 제출 수는 최근 20편만 미리 센다 (나머지는 필요할 때)
+
+/**
+ * 사설 전체는 처음 한 번(또는 '새로고침')만 읽는다. 저장·삭제 뒤에는 바뀐 1편만 반영한다.
+ */
+async function loadEditorials(force = false) {
+  if (state.editorialsLoaded && !force) return;
   const raw = await api.listAllEditorials();
   state.editorials = raw.map(withDefaults).sort(byDayDesc);
-  const counts = await Promise.all(state.editorials.map((e) => api.countSubmissions(e.id).catch(() => null)));
-  state.counts = new Map(state.editorials.map((e, i) => [e.id, counts[i]]));
-  await syncArchiveIndex(raw);
+  const first = state.editorials.slice(0, COUNT_FIRST);
+  const counts = await Promise.all(first.map((e) => api.countSubmissions(e.id).catch(() => null)));
+  state.counts = new Map();
+  first.forEach((e, i) => counts[i] != null && state.counts.set(e.id, counts[i]));
+  state.editorialsLoaded = true;
+  if (force) state.archiveIndex = undefined; // 색인도 다시 확인
+  await syncArchiveIndex();
 }
 
-/** 학생 보관함의 연·월 목록(색인)을 실제 사설과 맞춘다. 달라졌을 때만 쓴다. */
-async function syncArchiveIndex(raw) {
-  const months = buildArchiveIndex(raw);
+/** 학생 보관함의 연·월 목록(색인)을 화면의 사설 목록과 맞춘다. 달라졌을 때만 쓴다. */
+async function syncArchiveIndex() {
+  const months = buildArchiveIndex(state.editorials);
   try {
-    const cur = await api.getArchiveIndex();
-    if (!sameIndex(cur, months)) await api.saveArchiveIndex(months);
+    if (state.archiveIndex === undefined) state.archiveIndex = await api.getArchiveIndex(); // 세션에서 한 번만 읽음
+    if (!sameIndex(state.archiveIndex, months)) {
+      await api.saveArchiveIndex(months);
+      state.archiveIndex = months;
+    }
     state.indexError = null;
   } catch (e) {
     state.indexError = friendlyError(e, "syncArchiveIndex");
   }
 }
 
-async function renderEditorials() {
+/** 저장한 사설 1편만 다시 읽어 목록에 반영한다. */
+async function refreshOneEditorial(id) {
+  const fresh = await api.getEditorial(id);
+  state.editorials = state.editorials.filter((x) => x.id !== id);
+  if (fresh) state.editorials.push(withDefaults(fresh));
+  state.editorials.sort(byDayDesc);
+  await syncArchiveIndex();
+}
+
+async function renderEditorials(force = false) {
   const token = ++state.token;
   const box = $("#tabBody");
   box.innerHTML = `<p class="muted">불러오는 중…</p>`;
   try {
-    await loadEditorials();
-    if (!state.users.length) state.users = await api.listUsers().catch(() => []); // 활동 반 후보용
+    await loadEditorials(force);
+    await loadUsers().catch((e) => console.warn("[loadUsers]", e)); // 활동 반 후보용
   } catch (e) {
     if (token === state.token) box.innerHTML = `<p class="error">${esc(friendlyError(e, "listAllEditorials"))}</p>`;
     return;
@@ -187,7 +231,9 @@ async function renderEditorials() {
   const now = Date.now();
   const missing = state.editorials.filter((e) => e.dateMissing);
   box.innerHTML = `
-    <div class="bar"><h2>사설 보관함 관리</h2><button class="btn primary" id="newEd">+ 새 사설 올리기</button></div>
+    <div class="bar"><h2>사설 보관함 관리</h2>
+      <button class="btn ghost small" id="reloadEd" title="다른 기기에서 바꾼 내용을 불러와요">새로고침</button>
+      <button class="btn primary" id="newEd">+ 새 사설 올리기</button></div>
     ${state.indexError ? `<p class="notice">학생 보관함 목록을 갱신하지 못했어요: ${esc(state.indexError)}</p>` : ""}
     ${
       missing.length
@@ -217,7 +263,7 @@ async function renderEditorials() {
             <td>${e.published ? `<span class="tag ok">공개</span>` : `<span class="tag muted">비공개</span>`}</td>
             <td>${esc(e.classes.join(", ")) || `<span class="muted">읽기만</span>`}</td>
             <td>${e.dueAt ? `${esc(fmtDate(e.dueAt))}${closed ? ` <span class="tag muted">마감</span>` : ""}` : "없음"}</td>
-            <td>${c == null ? "?" : c}</td>
+            <td>${c == null ? `<button class="link-btn" data-count="${esc(e.id)}">세기</button>` : c}</td>
             <td class="nowrap"><button class="btn small" data-edit="${esc(e.id)}">수정</button>
               <button class="btn small ghost" data-subs="${esc(e.id)}">제출물</button></td>
           </tr>`;
@@ -229,10 +275,22 @@ async function renderEditorials() {
   draw();
   $("#tq").oninput = (ev) => draw(ev.target.value.trim());
   $("#newEd").onclick = () => renderEditorialForm(null);
+  $("#reloadEd").onclick = () => renderEditorials(true);
   $("#fillDates")?.addEventListener("click", (ev) => fillMissingDates(ev.currentTarget, missing));
   box.onclick = (ev) => {
     const ed = ev.target.closest("[data-edit]");
-    if (ed) renderEditorialForm(state.editorials.find((e) => e.id === ed.dataset.edit));
+    if (ed) openEditForm(state.editorials.find((e) => e.id === ed.dataset.edit));
+    const cb = ev.target.closest("[data-count]");
+    if (cb)
+      busy(cb, async () => {
+        try {
+          const n = await api.countSubmissions(cb.dataset.count);
+          state.counts.set(cb.dataset.count, n);
+          cb.replaceWith(document.createTextNode(String(n)));
+        } catch (er) {
+          toast(friendlyError(er, "countSubmissions"), "error");
+        }
+      });
     const sb = ev.target.closest("[data-subs]");
     if (sb) {
       state.subsEid = sb.dataset.subs;
@@ -256,7 +314,7 @@ async function fillMissingDates(btn, missing) {
       }
     }
     toast(fail ? `${missing.length - fail}편 채움, ${fail}편 실패` : `${missing.length}편의 게재일을 채웠어요.`, fail ? "error" : "ok");
-    renderEditorials();
+    renderEditorials(true); // 여러 편이 바뀌었으니 한 번 다시 읽는다
   });
 }
 
@@ -277,6 +335,19 @@ function options(map, selected) {
   return Object.entries(map)
     .map(([k, t]) => `<option value="${k}" ${k === selected ? "selected" : ""}>${t}</option>`)
     .join("");
+}
+
+/** 수정 화면을 열기 전, 제출 수를 새로 센다 (본문 잠금 판단은 최신 값으로, 읽기 1회). */
+async function openEditForm(e) {
+  if (e) {
+    state.counts.delete(e.id);
+    try {
+      state.counts.set(e.id, await api.countSubmissions(e.id));
+    } catch (er) {
+      console.warn("[countSubmissions]", er); // 모르면 안전하게 본문을 잠근다
+    }
+  }
+  renderEditorialForm(e);
 }
 
 function renderEditorialForm(e) {
@@ -399,8 +470,14 @@ function renderEditorialForm(e) {
       return;
     await busy(form.querySelector("[type=submit]"), async () => {
       try {
+        let id = e?.id;
         if (e) await api.updateEditorial(e.id, d);
-        else await api.createEditorial(d);
+        else {
+          id = await api.createEditorial(d);
+          state.counts.set(id, 0);
+        }
+        invalidate(`subs:${id}`);
+        await refreshOneEditorial(id);
         toast("저장했어요.", "ok");
         renderEditorials();
       } catch (er) {
@@ -425,6 +502,9 @@ function renderEditorialForm(e) {
     await busy(delBtn, async () => {
       try {
         await api.deleteEditorial(e.id);
+        state.editorials = state.editorials.filter((x) => x.id !== e.id);
+        state.counts.delete(e.id);
+        await syncArchiveIndex();
         toast("삭제했어요.");
         renderEditorials();
       } catch (er) {
@@ -436,13 +516,14 @@ function renderEditorialForm(e) {
 
 /* ───────── 가입 승인 ───────── */
 
-async function renderUsers(filter = state.userFilter || "pending") {
+async function renderUsers(filter = state.userFilter || "pending", force = false) {
   state.userFilter = filter;
   const token = ++state.token;
   const box = $("#tabBody");
   box.innerHTML = `<p class="muted">불러오는 중…</p>`;
   try {
-    state.users = await api.listUsers();
+    await loadUsers(force);
+    await mergePending();
   } catch (e) {
     if (token === state.token) box.innerHTML = `<p class="error">${esc(friendlyError(e, "listUsers"))}</p>`;
     return;
@@ -512,9 +593,16 @@ async function renderUsers(filter = state.userFilter || "pending") {
       if (act === "suspended" && !confirm(`${u.name} 학생을 정지할까요? 사설을 볼 수 없게 돼요.`)) return;
       await busy(b, async () => {
         try {
-          if (act === "delete") await api.deleteUser(u.id);
-          else await api.setUserStatus(u.id, act);
-          renderUsers(filter);
+          if (act === "delete") {
+            await api.deleteUser(u.id);
+            state.users = state.users.filter((x) => x.id !== u.id);
+            put("users", state.users);
+          } else {
+            await api.setUserStatus(u.id, act);
+            u.status = act;
+            u.statusAt = new Date();
+          }
+          renderUsers(filter); // 기억한 명단으로 다시 그림 (읽기 없음)
         } catch (e) {
           toast(friendlyError(e, "setUserStatus"), "error");
         }
@@ -529,6 +617,8 @@ async function renderUsers(filter = state.userFilter || "pending") {
         for (const u of pend) {
           try {
             await api.setUserStatus(u.id, "approved");
+            u.status = "approved";
+            u.statusAt = new Date();
           } catch (e) {
             fail++;
             console.error("approve fail", u.id, e);
@@ -557,8 +647,8 @@ async function renderSubs() {
   const box = $("#tabBody");
   box.innerHTML = `<p class="muted">불러오는 중…</p>`;
   try {
-    if (!state.editorials.length) await loadEditorials();
-    state.users = await api.listUsers();
+    await loadEditorials();
+    await loadUsers();
   } catch (e) {
     if (token === state.token) box.innerHTML = `<p class="error">${esc(friendlyError(e, "renderSubs"))}</p>`;
     return;
@@ -576,6 +666,7 @@ async function renderSubs() {
         <select id="edSel">${state.editorials.map((e) => `<option value="${esc(e.id)}" ${e.id === eid ? "selected" : ""}>${esc(e.day)} · ${esc(e.title)}</option>`).join("")}</select>
       </label>
       <label>반 <select id="clsSel"></select></label>
+      <button class="btn ghost small" id="reloadSubs" title="방금 들어온 제출물까지 다시 불러와요">새로고침</button>
       <button class="btn" id="csvBtn">CSV 내려받기</button>
     </div>
     <div class="subs-layout">
@@ -592,6 +683,10 @@ async function renderSubs() {
     drawSubTable();
   };
   $("#csvBtn").onclick = exportCsv;
+  $("#reloadSubs").onclick = () => {
+    invalidate(`subs:${state.subsEid}`);
+    loadSubs();
+  };
   loadSubs();
 }
 
@@ -601,7 +696,7 @@ async function loadSubs() {
   $("#subTable").innerHTML = `<p class="muted">불러오는 중…</p>`;
   $("#subDetail").innerHTML = `<p class="muted">왼쪽에서 학생을 고르면 답안이 보여요.</p>`;
   try {
-    state.subs = await api.listSubmissions(e.id);
+    state.subs = await cached(`subs:${e.id}`, () => api.listSubmissions(e.id));
   } catch (er) {
     if (token === state.token) $("#subTable").innerHTML = `<p class="error">${esc(friendlyError(er, "listSubmissions"))}</p>`;
     return;

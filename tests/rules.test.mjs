@@ -55,6 +55,16 @@ const shared = (over = {}) => ({
   classKey: "1-3", claim: "주장", evidence: "근거", counter: "반론", counterEvidence: "반론근거", stance: "agree", reason: "이유",
   submittedAt: serverTimestamp(), ...over,
 });
+/** 재제출 간격(10초) 테스트용: 이전 제출 시각을 1분 전으로 돌린다. */
+async function age(uid, eid = EID) {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const past = Timestamp.fromMillis(Date.now() - 60000);
+    await updateDoc(doc(db, `editorials/${eid}/submissions/${uid}`), { submittedAt: past });
+    await updateDoc(doc(db, `editorials/${eid}/answers/${uid}`), { submittedAt: past });
+  });
+}
+
 async function submitAs(uid, a = {}, s = {}, eid = EID) {
   const db = as(uid);
   const b = writeBatch(db);
@@ -142,6 +152,8 @@ test("제출: 본인·대상 반·마감 전만, 이름 위조와 피드백 쓰�
   await assertFails(submitAs("p", { name: "대기생", number: 20 })); // 승인 전
   await assertFails(submitAs("a", {}, {}, OLD)); // 마감 지남
   await assertSucceeds(submitAs("a"));
+  await assertFails(submitAs("a", { reason: "바로 다시" })); // 10초 안 재제출은 거부
+  await age("a");
   await assertSucceeds(submitAs("a", { reason: "고친 이유" })); // 마감 전 재제출
   // 남의 제출물 읽기 불가
   await assertFails(getDoc(doc(as("b"), `editorials/${EID}/submissions/a`)));
@@ -153,6 +165,7 @@ test("피드백: 교사만, 피드백 필드만", async () => {
   await assertFails(updateDoc(doc(as("t1"), `editorials/${EID}/submissions/a`), { claim: "교사가 바꿈" }));
   await assertFails(updateDoc(doc(as("a"), `editorials/${EID}/submissions/a`), { feedback: "바꿈" }));
   // 학생이 다시 제출해도 피드백은 유지되어야 하고, 피드백을 건드리면 거부
+  await age("a");
   await assertSucceeds(submitAs("a", { reason: "다시" }));
   const s = await env.withSecurityRulesDisabled(async (ctx) => (await getDoc(doc(ctx.firestore(), `editorials/${EID}/submissions/a`))).data());
   if (s.feedback !== "좋아요") throw new Error("재제출로 피드백이 지워짐");

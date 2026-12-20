@@ -91,5 +91,6 @@ AI는 요청받은 기능뿐 아니라, 사용자가 말하지 않은 소프트�
   - Firestore 문서 구조(DATA_MODEL.md) — 바꾸면 기존 제출물 호환 검토
   - `highlights`의 위치 규칙(본문 전체 기준 글자 위치, `normalizeBody` 후) — 바꾸면 기존 표시가 어긋남
   - `js/config.js`의 실제 값은 공개 설정값이지만, 서비스 계정 키·관리자 키는 절대 저장소에 넣지 않는다
+- 읽기 횟수 원칙: 실시간 감시(`onSnapshot`)·주기적 재조회 금지, 목록은 `limit`과 `js/cache.js`의 `cached()`로 재사용, 데이터를 바꾼 뒤에는 전체를 다시 읽지 말고 바뀐 것만 반영. 새 화면을 만들면 `tests/ui_test.py`의 읽기 횟수 기록(`reads_log`)에 추가
 - Firebase 접근은 `js/api.js`에서만. 화면 코드에서 Firebase를 직접 부르지 않는다. 함수를 추가하면 `tests/mock-api.js`에도 같은 이름으로 추가
 - 상세 규칙: docs/VIBE_REFERENCE.md, DOMAIN_RULES.md, DATA_MODEL.md

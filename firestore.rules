@@ -177,7 +177,8 @@ service cloud.firestore {
         allow update: if (signedIn() && request.auth.uid == uid
             && visibleToMe() && beforeDue()
             && validAnswer(request.resource.data)
-            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['feedback', 'feedbackAt', 'uid']))
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['feedback', 'feedbackAt', 'uid'])
+            && request.time > resource.data.submittedAt + duration.value(10, 's'))
           || (isTeacher()
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['feedback', 'feedbackAt'])
             && strLen(request.resource.data.feedback, 0, 2000));
@@ -201,9 +202,14 @@ service cloud.firestore {
         // 같은 반이고, 본인이 먼저 제출했을 때만 친구 글을 읽을 수 있다
         allow read: if isTeacher()
           || (visibleToMe() && submittedByMe() && resource.data.classKey == myProfile().classKey);
-        allow create, update: if signedIn() && request.auth.uid == uid
+        allow create: if signedIn() && request.auth.uid == uid
           && visibleToMe() && beforeDue()
           && validShared(request.resource.data);
+        // 다시 제출은 10초 간격 (반복 쓰기 남용 방지, 앱 화면도 같은 간격을 지킨다)
+        allow update: if signedIn() && request.auth.uid == uid
+          && visibleToMe() && beforeDue()
+          && validShared(request.resource.data)
+          && request.time > resource.data.submittedAt + duration.value(10, 's');
         allow delete: if isTeacher();
 
         match /comments/{cid} {

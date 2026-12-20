@@ -307,3 +307,5 @@ tr.dim td { color: #9aa1a9; }
 
 .center .left { text-align: left; }
 #rejected details { margin-top: 0.5rem; }
+
+.actions-center { display: flex; gap: 0.6rem; justify-content: center; flex-wrap: wrap; }

@@ -20,6 +20,11 @@ const failIf = (name) => {
 };
 
 export const isConfigured = true;
+// 테스트에서 화면별 Firestore 읽기 횟수를 세기 위한 계수기 (문서 수, 결과가 없어도 최소 1)
+const R = (v) => {
+  window.__mockReads = (window.__mockReads || 0) + Math.max(1, Array.isArray(v) ? v.length : 1);
+  return v;
+};
 let listeners = [];
 const me = () => JSON.parse(sessionStorage.getItem("mockuser") || "null");
 const setMe = (u) => {
@@ -58,13 +63,13 @@ const isT = () => !!load().teachers[uid()];
 
 export async function checkTeacher() {
   await wait();
-  return isT();
+  return R(isT());
 }
 export async function getMyProfile() {
   await wait();
   failIf("getMyProfile");
   const p = load().users[uid()];
-  return p ? revive({ id: uid(), ...p }) : null;
+  return R(p ? revive({ id: uid(), ...p }) : null);
 }
 export async function requestJoin(p) {
   await wait();
@@ -81,7 +86,12 @@ export async function cancelJoin() {
 export async function listUsers() {
   await wait();
   if (!isT()) throw err("permission-denied");
-  return Object.entries(load().users).map(([id, u]) => revive({ id, ...u }));
+  return R(Object.entries(load().users).map(([id, u]) => revive({ id, ...u })));
+}
+export async function listPendingUsers() {
+  await wait();
+  if (!isT()) throw err("permission-denied");
+  return R(Object.entries(load().users).filter(([, u]) => u.status === "pending").map(([id, u]) => revive({ id, ...u })));
 }
 export async function setUserStatus(id, status) {
   if (!isT()) throw err("permission-denied");
@@ -102,15 +112,22 @@ const visible = (e) => isT() || (approved() && e.published && e.classes.includes
 const readable = (e) => isT() || (approved() && e.published);
 const publishedList = (pred) => {
   if (!isT() && !approved()) throw err("permission-denied");
-  return Object.entries(load().editorials)
+  return R(Object.entries(load().editorials)
     .filter(([, e]) => e.published && pred(e))
-    .map(([id, e]) => revive({ id, ...e }));
+    .map(([id, e]) => revive({ id, ...e })));
 };
-export async function listLatest(n = 30) {
+export async function listLatest(n = 12, after = null) {
   await wait();
-  return publishedList((e) => !!e.publishedOn)
-    .sort((a, b) => (a.publishedOn < b.publishedOn ? 1 : -1))
-    .slice(0, n);
+  if (!isT() && !approved()) throw err("permission-denied");
+  let rows = Object.entries(load().editorials)
+    .filter(([, e]) => e.published && e.publishedOn)
+    .map(([id, e]) => revive({ id, ...e }))
+    .sort((x, y) => (x.publishedOn !== y.publishedOn ? (x.publishedOn < y.publishedOn ? 1 : -1) : x.id < y.id ? 1 : -1));
+  if (after) {
+    const i = rows.findIndex((x) => x.publishedOn === after.publishedOn && x.id === after.id);
+    rows = rows.slice(i + 1);
+  }
+  return R(rows.slice(0, n));
 }
 export async function listByMonth(ym) {
   await wait();
@@ -127,7 +144,7 @@ export async function listBySet(name) {
 export async function getArchiveIndex() {
   await wait();
   if (!isT() && !approved()) throw err("permission-denied");
-  return load().meta?.archive?.months || {};
+  return R(load().meta?.archive?.months || {});
 }
 export async function saveArchiveIndex(months) {
   if (!isT()) throw err("permission-denied");
@@ -142,24 +159,27 @@ export async function setPublishedOn(id, d) {
   save(db);
 }
 
-export async function listMyEditorials(classKey) {
+export async function listMyEditorials(classKey, n = 8) {
   await wait();
   if (!approved()) throw err("permission-denied");
-  return Object.entries(load().editorials)
+  const rows = Object.entries(load().editorials)
     .filter(([, e]) => e.published && e.classes.includes(classKey) && classKey === profile().classKey)
-    .map(([id, e]) => revive({ id, ...e }));
+    .map(([id, e]) => revive({ id, ...e }))
+    .sort((x, y) => String(y.publishedOn || "").localeCompare(String(x.publishedOn || "")))
+    .slice(0, n);
+  return R(rows);
 }
 export async function listAllEditorials() {
   await wait();
   if (!isT()) throw err("permission-denied");
-  return Object.entries(load().editorials).map(([id, e]) => revive({ id, ...e }));
+  return R(Object.entries(load().editorials).map(([id, e]) => revive({ id, ...e })));
 }
 export async function getEditorial(id) {
   await wait();
   const e = load().editorials[id];
   if (!e) return null;
   if (!readable(e)) throw err("permission-denied");
-  return revive({ id, ...e });
+  return R(revive({ id, ...e }));
 }
 const edPayload = (d) => ({
   ...d,
@@ -188,12 +208,12 @@ export async function deleteEditorial(id) {
   save(db);
 }
 export async function countSubmissions(eid) {
-  return Object.keys(load().subs).filter((k) => k.startsWith(eid + "/")).length;
+  return R(Object.keys(load().subs).filter((k) => k.startsWith(eid + "/")).length);
 }
 export async function getMySubmission(eid) {
   await wait();
   const s = load().subs[`${eid}/${uid()}`];
-  return s ? revive({ id: uid(), ...s }) : null;
+  return R(s ? revive({ id: uid(), ...s }) : null);
 }
 export async function submitAnswer(eid, p, a) {
   await wait();
@@ -204,6 +224,7 @@ export async function submitAnswer(eid, p, a) {
   if (e.dueAt && new Date(e.dueAt) <= new Date()) throw err("permission-denied");
   const key = `${eid}/${uid()}`;
   const prev = db.subs[key] || {};
+  if (prev.submittedAt && Date.now() - new Date(prev.submittedAt).getTime() < 10000) throw err("permission-denied"); // 규칙과 같은 10초 간격
   db.subs[key] = { ...prev, uid: uid(), name: p.name, number: p.number, classKey: p.classKey, ...a, submittedAt: now() };
   const { highlights, ...shared } = a;
   db.answers[key] = { classKey: p.classKey, ...shared, submittedAt: now() };
@@ -211,9 +232,9 @@ export async function submitAnswer(eid, p, a) {
 }
 export async function listSubmissions(eid) {
   if (!isT()) throw err("permission-denied");
-  return Object.entries(load().subs)
+  return R(Object.entries(load().subs)
     .filter(([k]) => k.startsWith(eid + "/"))
-    .map(([k, s]) => revive({ id: k.split("/")[1], ...s }));
+    .map(([k, s]) => revive({ id: k.split("/")[1], ...s })));
 }
 export async function saveFeedback(eid, sUid, text) {
   if (!isT()) throw err("permission-denied");
@@ -225,17 +246,17 @@ const submittedByMe = (eid) => !!load().subs[`${eid}/${uid()}`];
 export async function listClassAnswers(eid, classKey) {
   await wait();
   if (!isT() && (!submittedByMe(eid) || classKey !== profile().classKey)) throw err("permission-denied");
-  return Object.entries(load().answers)
+  return R(Object.entries(load().answers)
     .filter(([k, a]) => k.startsWith(eid + "/") && a.classKey === classKey)
-    .map(([k, a]) => revive({ id: k.split("/")[1], ...a }));
+    .map(([k, a]) => revive({ id: k.split("/")[1], ...a })));
 }
 export async function listComments(eid, aUid) {
   await wait();
   if (!isT() && !submittedByMe(eid)) throw err("permission-denied");
-  return Object.entries(load().comments)
+  return R(Object.entries(load().comments)
     .filter(([, c]) => c.path === `${eid}/${aUid}`)
     .map(([id, c]) => revive({ id, ...c }))
-    .sort((a, b) => a.createdAt - b.createdAt);
+    .sort((a, b) => a.createdAt - b.createdAt));
 }
 export async function addComment(eid, aUid, text) {
   if (!submittedByMe(eid)) throw err("permission-denied");
