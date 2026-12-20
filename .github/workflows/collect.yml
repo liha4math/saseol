@@ -28,6 +28,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
+      - name: 연결 확인 (시험 실행일 때만)
+        if: ${{ inputs.dry_run }}
+        continue-on-error: true
+        run: |
+          curl -sS -o /dev/null -w "etnews m: %{http_code} %{ssl_verify_result}\n" -A "Mozilla/5.0" "https://m.etnews.com/news/section.html?id1=11&id2=013" || true
+          curl -sS -o /dev/null -w "etnews www: %{http_code}\n" -A "Mozilla/5.0" "https://www.etnews.com/news/section.html?id1=11&id2=013" || true
       - name: 수집
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}

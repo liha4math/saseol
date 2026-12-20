@@ -37,7 +37,9 @@ async function collectSource(src) {
       if (items.length) return { items, used: url, errors };
       errors.push(`${url}: 글 0건 (페이지 구조가 바뀌었을 수 있음)`);
     } catch (e) {
-      errors.push(`${url}: ${e.message}`);
+      // fetch failed 같은 메시지만으로는 원인을 알 수 없어 내부 원인(code)까지 남긴다
+      const cause = e.cause ? ` (${e.cause.code || ""} ${e.cause.message || ""})`.replace(/\s+\)/, ")") : "";
+      errors.push(`${url}: ${e.message}${cause}`);
     }
   }
   return { items: [], used: null, errors };
