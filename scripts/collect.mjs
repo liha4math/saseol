@@ -282,7 +282,7 @@ async function gen(opts) {
     } catch (e) {
       last = e;
       if (!isBusyError(e)) throw e;
-      console.log(`    (${model} 붐빔·한도 → 다음 모델)`);
+      console.log(`    (${model} 붐빔·한도·시간 초과 → 다음 모델)`);
     }
   }
   throw last;
@@ -453,7 +453,7 @@ async function analysisDrafts(store) {
       const e = await store.get(`editorials/${j.id}`);
       if (!e) throw Object.assign(new Error("사설이 없어요 (삭제됨)"), { final: true });
       const p = analysisPrompt({ title: e.title, source: e.source, body: e.body });
-      const { r, model } = await gen({ ...p, maxTokens: 16384, timeoutMs: 240000 });
+      const { r, model } = await gen({ ...p, maxTokens: 16384, timeoutMs: 300000 });
       const draft = parseAnalysis(r.text);
       if (!draft) throw new Error("분석 결과가 비어 있음");
       set = { status: "done", draft, draftModel: model, doneAt: new Date(), draftCut: r.truncated };

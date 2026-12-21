@@ -258,4 +258,8 @@ test("Gemini 모델 순서와 붐빔 판단: 붐비면 다음 flash 모델로", 
   assert.equal(isBusyError(new Error("Gemini API HTTP 429: quota")), true);
   assert.equal(isBusyError(new Error("Gemini API HTTP 400: bad request")), false);
   assert.equal(isBusyError(new Error("Gemini 응답이 비어 있음")), false);
+  assert.equal(isBusyError(new Error("Gemini API 시간 초과 (300초)")), true);
+  const { callGemini } = await import("../scripts/ai.mjs");
+  const slow = (url, init) => new Promise((_, rej) => init.signal.addEventListener("abort", () => rej(Object.assign(new Error("aborted"), { name: "AbortError" }))));
+  await assert.rejects(callGemini({ key: "k", model: "m", system: "s", user: "u", maxTokens: 1, timeoutMs: 20, fetchImpl: slow }), /시간 초과/);
 });

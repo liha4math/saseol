@@ -378,6 +378,7 @@ def main():
         check("경고 문구", "수업 목적으로만" in a.inner_text(".copy-warning"))
         check("세트의 다른 글 링크", a.locator("#setLinks .set-link").count() == 1)
         check("친구 생각 단계는 잠김", "locked" in (a.get_attribute(".step[data-step='5']", "class") or ""))
+        check("제출 전에는 위쪽 바로가기 없음", a.is_hidden("#aiJump"))
         check("제출 전 AI 분석은 자물쇠 안내만", "답을 제출하면 볼 수 있어요" in a.inner_text("#aiBox") and a.locator("#aiToggle").count() == 0)
         select_text(a, "학생의 학습권을 지키는 데 꼭 필요하다")
         a.click(".hl-btn.claim")
@@ -429,8 +430,9 @@ def main():
         subs = a.evaluate("Object.keys(JSON.parse(localStorage.getItem('mockdb')).subs).length")
         check("두 번 클릭해도 제출물 1개", subs == 1)
         check("제출 후 임시 저장 안내 사라짐", a.locator("#draftNotice").count() == 0)
+        check("제출 뒤 위쪽에 'AI 분석 보기' 바로가기", a.is_visible("#aiJumpBtn"))
         r0 = a.evaluate("window.__mockReads")
-        a.click("#aiToggle")
+        a.click("#aiJumpBtn")
         a.wait_for_selector("#aiBody .md table")
         reads_log.append(("학생: 제출 뒤 AI 분석 열기", a.evaluate("window.__mockReads") - r0))
         check("제출 뒤 AI 분석: 표·안내 문구, 스크립트 실행 안 됨",

@@ -636,6 +636,7 @@ async function renderEditorial(eid) {
         : ""
     }
     ${notices.map((n) => `<p class="notice">${esc(n)}</p>`).join("")}
+    <p class="notice ai-jump" id="aiJump" hidden></p>
     ${restoredDraft ? `<p class="notice" id="draftNotice">이 기기에 저장된 작성 중 내용을 불러왔어요. 아직 제출되지 않았을 수 있어요.</p>` : ""}
     <div class="split ${readingOnly ? "reading-only" : ""}">
       <article class="paper protected" aria-labelledby="edTitle">
@@ -805,6 +806,16 @@ function renderAiBox() {
   box.innerHTML = `
     <div class="ai-head"><h2>AI 분석</h2><button class="btn small" id="aiToggle" aria-expanded="false">AI 분석 보기</button></div>
     <div id="aiBody" hidden></div>`;
+  // 본문이 길면 맨 아래 칸을 못 찾으니, 위쪽에도 바로 가는 버튼을 둔다
+  const jump = $("#aiJump");
+  if (jump) {
+    jump.hidden = false;
+    jump.innerHTML = `선생님이 올린 <b>AI 분석</b>을 볼 수 있어요. <button class="btn small" id="aiJumpBtn">AI 분석 보기 ↓</button>`;
+    $("#aiJumpBtn").onclick = () => {
+      box.scrollIntoView({ behavior: "smooth", block: "start" });
+      if ($("#aiBody").hidden) $("#aiToggle").click();
+    };
+  }
   $("#aiToggle").onclick = async (ev) => {
     const btn = ev.currentTarget;
     const body = $("#aiBody");

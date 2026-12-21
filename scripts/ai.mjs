@@ -155,7 +155,7 @@ export function rankModels(names, prefer = "", max = 3) {
 
 /** 잠시 붐비거나 한도에 걸린 오류인가 (다른 모델로 다시 해 볼 만한가) */
 export function isBusyError(e) {
-  return /HTTP (429|500|502|503|504)\b/.test(String(e?.message || e));
+  return /HTTP (429|500|502|503|504)\b|시간 초과/.test(String(e?.message || e));
 }
 
 /** 모델 이름 목록에서 쓸 모델을 고른다: 지정값 > 가장 최신 'gemini-N.M-flash' (preview·lite 제외) */
@@ -177,7 +177,13 @@ async function geminiFetch(fetchImpl, url, init, timeoutMs) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetchImpl(url, { ...init, signal: ctrl.signal });
+    let res;
+    try {
+      res = await fetchImpl(url, { ...init, signal: ctrl.signal });
+    } catch (e) {
+      if (e?.name === "AbortError" || ctrl.signal.aborted) throw new Error(`Gemini API 시간 초과 (${Math.round(timeoutMs / 1000)}초)`);
+      throw e;
+    }
     if (!res.ok) throw new Error(`Gemini API HTTP ${res.status}: ${(await res.text()).replace(/\s+/g, " ").slice(0, 200)}`);
     return await res.json();
   } finally {
