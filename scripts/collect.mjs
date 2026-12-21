@@ -5,10 +5,11 @@
 //   AI 요약(한국어 제목·핵심 주장·근거)을 붙여 candidates에 넣는다. 원문 본문은 저장하지 않는다.
 //   끝나면 아래 work도 한 번 한다.
 // MODE=backfill (손으로 한 번): AI 요약을 붙이기 전에 들어온 후보(요약 없음)에 요약을 채운다.
-// MODE=work (1시간마다): 대기열(aiTask가 있는 후보)만 처리한다.
+// MODE=work (1시간마다): 대기열(aiTask가 있는 후보)과 교사가 요청한 'AI 분석 초안'만 처리한다.
 //   aiTask=translate  교사가 '번역 요청'을 누른 글 → 전문 번역을 저장
 //   aiTask=summary    아침에 요약하지 못한 글(키 없음·일시 오류) → 다시 요약 (최대 3번)
-//   대기열이 비어 있으면 Firestore 읽기 1번으로 끝난다.
+//   analysisDrafts/{사설id} status=requested → 학생이 읽는 본문을 분석한 초안을 저장(교사가 확인 후 올림)
+//   대기열이 비어 있으면 Firestore 읽기 2번(후보·초안)으로 끝난다.
 //
 // 환경 변수
 //   FIREBASE_SERVICE_ACCOUNT  서비스 계정 JSON (GitHub Secrets에만 둔다. 저장소·로그에 남기지 않는다)
@@ -21,7 +22,7 @@
 import { createSign, createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { SOURCES, recentOnly, extractArticleText, unreadableUrl } from "./sources.mjs";
-import { summaryPrompt, translatePrompt, parseSummary, parseTranslation, callGemini, listModels, pickModel } from "./ai.mjs";
+import { summaryPrompt, translatePrompt, analysisPrompt, parseAnalysis, parseSummary, parseTranslation, callGemini, listModels, pickModel } from "./ai.mjs";
 
 const MODE = ["work", "backfill"].includes(process.env.MODE) ? process.env.MODE : "collect";
 const DRY = process.env.DRY_RUN === "1";
@@ -147,8 +148,19 @@ class Store {
     this.reads = 0;
     this.justQueued = new Set();
   }
-  name(id) {
-    return `${this.root}/candidates/${id}`;
+  name(id, coll = "candidates") {
+    return `${this.root}/${coll}/${id}`;
+  }
+  /** 문서 하나 읽기 (없으면 null, 읽기 1회) */
+  async get(path) {
+    const res = await fetch(`${this.api}/${this.root}/${path}`, { headers: this.h });
+    this.reads += 1;
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`Firestore GET 실패: HTTP ${res.status} ${(await res.text()).slice(0, 300)}`);
+    const d = await res.json();
+    const data = { id: d.name.split("/").pop() };
+    for (const [k, v] of Object.entries(d.fields || {})) data[k] = fromValue(v);
+    return data;
   }
   async call(method, path, body) {
     const res = await fetch(`${this.api}/${path}`, { method, headers: this.h, body: body && JSON.stringify(body) });
@@ -195,9 +207,13 @@ class Store {
   listNew(n) {
     return this.query({ fieldFilter: { field: { fieldPath: "status" }, op: "EQUAL", value: { stringValue: "new" } } }, n);
   }
-  async query(where, n) {
+  /** 교사가 요청한 AI 분석 초안 */
+  draftRequests(n) {
+    return this.query({ fieldFilter: { field: { fieldPath: "status" }, op: "EQUAL", value: { stringValue: "requested" } } }, n, "analysisDrafts");
+  }
+  async query(where, n, coll = "candidates") {
     const out = await this.call("POST", `${this.root}:runQuery`, {
-      structuredQuery: { from: [{ collectionId: "candidates" }], where, limit: n },
+      structuredQuery: { from: [{ collectionId: coll }], where, limit: n },
     });
     const docs = out.filter((r) => r.document).map((r) => {
       const data = { id: r.document.name.split("/").pop() };
@@ -208,10 +224,10 @@ class Store {
     return docs;
   }
   /** 지정한 필드만 바꾼다. set에 없고 remove에 있는 필드는 지운다. */
-  async patch(id, set, remove = []) {
+  async patch(id, set, remove = [], coll = "candidates") {
     const paths = [...Object.keys(set).filter((k) => set[k] !== undefined), ...remove];
     const q = paths.map((p) => `updateMask.fieldPaths=${encodeURIComponent(p)}`).join("&");
-    await this.call("PATCH", `${this.name(id)}?${q}&currentDocument.exists=true`, { fields: toFields(set) });
+    await this.call("PATCH", `${this.name(id, coll)}?${q}&currentDocument.exists=true`, { fields: toFields(set) });
   }
 }
 
@@ -354,8 +370,9 @@ async function collect(store) {
 
 async function work(store, skip = new Set()) {
   if (!AI_KEY) return console.log("GEMINI_API_KEY가 없어 대기열 처리를 건너뜀");
+  await analysisDrafts(store);
   const jobs = (await store.queue(WORK_BATCH)).filter((c) => !skip.has(c.id)); // 방금 실패한 글은 다음 시간에
-  if (!jobs.length) return console.log("대기열 비어 있음");
+  if (!jobs.length) return console.log("후보 대기열 비어 있음");
   let translated = 0;
   for (const c of jobs) {
     const wantTr = c.aiTask === "translate" && c.origLang !== "ko";
@@ -394,6 +411,37 @@ async function work(store, skip = new Set()) {
     }
     await store.patch(c.id, set, remove);
     console.log(`  · ${c.aiTask} ${c.title}: ${error ? (giveUp ? `포기 (${error})` : `다시 시도 예정 (${error})`) : "완료"}`);
+  }
+}
+
+/* ───────── 1시간마다: 교사가 요청한 AI 분석 초안 ───────── */
+
+const MAX_DRAFTS_PER_RUN = 3;
+
+async function analysisDrafts(store) {
+  const jobs = await store.draftRequests(MAX_DRAFTS_PER_RUN);
+  if (!jobs.length) return;
+  for (const j of jobs) {
+    const tries = Number(j.aiTries || 0) + 1;
+    let set;
+    let remove = ["aiTries", "error"];
+    try {
+      const model = await aiModel();
+      // 학생이 읽는 본문(교사가 올린 글)을 분석한다
+      const e = await store.get(`editorials/${j.id}`);
+      if (!e) throw Object.assign(new Error("사설이 없어요 (삭제됨)"), { final: true });
+      const p = analysisPrompt({ title: e.title, source: e.source, body: e.body });
+      const r = await callGemini({ key: AI_KEY, model, ...p, maxTokens: 16384, timeoutMs: 240000 });
+      const draft = parseAnalysis(r.text);
+      if (!draft) throw new Error("분석 결과가 비어 있음");
+      set = { status: "done", draft, draftModel: model, doneAt: new Date(), draftCut: r.truncated };
+    } catch (err) {
+      const giveUp = err.final || tries >= MAX_TRIES;
+      set = giveUp ? { status: "failed", error: short(err) } : { aiTries: tries, error: short(err) };
+      remove = giveUp ? ["aiTries"] : [];
+    }
+    await store.patch(j.id, set, remove, "analysisDrafts");
+    console.log(`  · AI 분석 초안 ${j.id}: ${set.status === "done" ? "완료" : set.status === "failed" ? `포기 (${set.error})` : `다시 시도 예정 (${set.error})`}`);
   }
 }
 

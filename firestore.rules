@@ -108,6 +108,20 @@ service cloud.firestore {
     // ───────── 사설 ─────────
     // 읽기: 공개된 사설은 승인된 학생 누구나 (보관함). 반이 바뀌어도 지난 사설을 본다.
     // 쓰기 활동(제출·친구 글·댓글): 활동 배정 반(classes)의 학생만.
+    // ── AI 분석 초안 (Gemini, 교사 전용). 교사는 '초안 요청'만, 초안 내용은 수집기(서비스 계정)가 쓴다 ──
+    match /analysisDrafts/{eid} {
+      allow read, delete: if isTeacher();
+      allow create: if isTeacher()
+        && exists(/databases/$(database)/documents/editorials/$(eid))
+        && request.resource.data.keys().hasOnly(['status', 'requestedAt'])
+        && request.resource.data.status == 'requested'
+        && request.resource.data.requestedAt == request.time;
+      allow update: if isTeacher()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'requestedAt'])
+        && request.resource.data.status == 'requested'
+        && request.resource.data.requestedAt == request.time;
+    }
+
     match /editorials/{eid} {
       // 새 항목은 선택 사항이다. 예전 사설(항목 없음)도 계속 고칠 수 있게 '있으면 올바른 값'만 확인한다.
       function optStr(d, k, max) {
@@ -121,7 +135,7 @@ service cloud.firestore {
       function validEditorial(d) {
         return d.keys().hasOnly(['title', 'source', 'sourceUrl', 'body', 'classes', 'published', 'dueAt', 'createdAt', 'updatedAt',
                                  'publishedOn', 'publishedMonth', 'publishedYear', 'region', 'origLang', 'bodyKind',
-                                 'original', 'author', 'license', 'setName'])
+                                 'original', 'author', 'license', 'setName', 'hasAnalysis'])
           && strLen(d.title, 1, 200)
           && strLen(d.source, 0, 200)
           && strLen(d.sourceUrl, 0, 500)
@@ -138,7 +152,8 @@ service cloud.firestore {
           && optStr(d, 'original', 30000)
           && optStr(d, 'author', 100)
           && optStr(d, 'license', 100)
-          && optStr(d, 'setName', 60);
+          && optStr(d, 'setName', 60)
+          && (!('hasAnalysis' in d) || d.hasAnalysis is bool);
       }
 
       function editorial() {
@@ -158,6 +173,11 @@ service cloud.firestore {
 
       function submittedByMe() {
         return exists(/databases/$(database)/documents/editorials/$(eid)/submissions/$(request.auth.uid));
+      }
+
+      function pastDue() {
+        let e = editorial();
+        return e.dueAt != null && request.time >= e.dueAt;
       }
 
       allow read: if isTeacher()
@@ -200,6 +220,18 @@ service cloud.firestore {
           || (isTeacher()
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['feedback', 'feedbackAt'])
             && strLen(request.resource.data.feedback, 0, 2000));
+        allow delete: if isTeacher();
+      }
+
+      // ── AI 분석 (교사가 올림). 학생은 답을 제출한 뒤, 또는 마감이 지난 뒤에만 읽는다 ──
+      // (미리 보면 '스스로 주장·근거 찾기'의 답이 되므로 화면이 아니라 규칙에서 막는다)
+      match /analysis/{docId} {
+        allow read: if isTeacher()
+          || (docId == 'main' && isApproved() && editorial().published == true && (submittedByMe() || pastDue()));
+        allow create, update: if isTeacher() && docId == 'main'
+          && request.resource.data.keys().hasOnly(['text', 'updatedAt'])
+          && strLen(request.resource.data.text, 1, 20000)
+          && request.resource.data.updatedAt == request.time;
         allow delete: if isTeacher();
       }
 

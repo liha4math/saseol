@@ -224,6 +224,41 @@ export async function updateEditorial(id, d) {
 export async function deleteEditorial(id) {
   const db = load();
   delete db.editorials[id];
+  delete (db.analysis || {})[id];
+  delete (db.analysisDrafts || {})[id];
+  save(db);
+}
+export async function getAnalysis(eid) {
+  await wait();
+  const db = load();
+  const e = db.editorials[eid];
+  const pastDue = e?.dueAt && new Date(e.dueAt).getTime() <= Date.now();
+  // 규칙과 같게: 교사, 또는 승인·공개 사설에서 제출했거나 마감이 지난 학생
+  if (!isT() && !(e && approved() && e.published && (submittedByMe(eid) || pastDue))) throw err("permission-denied");
+  const a = (db.analysis || {})[eid];
+  return R(a ? a.text : null);
+}
+export async function saveAnalysis(eid, text) {
+  if (!isT()) throw err("permission-denied");
+  failIf("saveAnalysis");
+  const db = load();
+  db.analysis ||= {};
+  if (text) db.analysis[eid] = { text, updatedAt: now() };
+  else delete db.analysis[eid];
+  db.editorials[eid].hasAnalysis = !!text;
+  save(db);
+}
+export async function getAnalysisDraft(eid) {
+  await wait();
+  if (!isT()) throw err("permission-denied");
+  const d = (load().analysisDrafts || {})[eid];
+  return R(d ? revive({ id: eid, ...d }) : null);
+}
+export async function requestAnalysisDraft(eid) {
+  if (!isT()) throw err("permission-denied");
+  const db = load();
+  db.analysisDrafts ||= {};
+  db.analysisDrafts[eid] = { ...(db.analysisDrafts[eid] || {}), status: "requested", requestedAt: now() };
   save(db);
 }
 export async function countSubmissions(eid) {

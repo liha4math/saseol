@@ -1,7 +1,8 @@
 // 학생 화면: 가입 신청 → 사설 목록 → 읽고 표시 → 주장·근거 정리 → 반론 → 내 생각 → 제출 → 친구 생각
 import * as api from "./api.js";
-import { cached, put } from "./cache.js";
+import { cached, put, invalidate } from "./cache.js";
 import { $, $$, esc, safeUrl, toast, friendlyError, fmtDate, STANCE, busy } from "./ui.js";
+import { mdToHtml } from "./markdown.js";
 import { HL_TYPES, normalizeBody, paragraphs, addHighlight, validHighlights, segments } from "./highlight.js";
 import {
   REGIONS,
@@ -61,6 +62,15 @@ function saveDraftNow(eid, answer) {
     return false;
   }
 }
+/** 이 사용자의 임시 저장본을 모두 지운다 (로그아웃할 때) */
+function clearAllDrafts() {
+  try {
+    const prefix = `saseol-draft:${state.user?.uid}:`;
+    for (const k of Object.keys(localStorage)) if (k.startsWith(prefix)) localStorage.removeItem(k);
+  } catch {
+    /* 저장소를 못 쓰는 브라우저: 지울 것도 없다 */
+  }
+}
 function clearDraft(eid) {
   try {
     localStorage.removeItem(draftKey(eid));
@@ -106,9 +116,38 @@ function renderWho() {
     who.innerHTML = "";
     return;
   }
-  who.innerHTML = p
-    ? `<span>${esc(p.classKey)}반 ${esc(p.number)}번 ${esc(p.name)}</span>`
-    : `<span class="muted">가입 전</span>`;
+  who.innerHTML =
+    (p ? `<span>${esc(p.classKey)}반 ${esc(p.number)}번 ${esc(p.name)}</span>` : `<span class="muted">가입 전</span>`) +
+    ` <button class="btn small ghost" id="logout">로그아웃</button>`;
+  $("#logout").onclick = logout;
+}
+
+/**
+ * 로그아웃. 학생은 익명 로그인이라 로그아웃하면 같은 계정으로 다시 들어올 수 없다.
+ * 그래서 꼭 알리고 확인받는다. (학교 공용 PC에서 다음 사람이 내 계정을 쓰는 것을 막는 용도)
+ */
+async function logout(ev) {
+  const btn = ev?.currentTarget;
+  const anon = state.user?.isAnonymous;
+  const msg = anon
+    ? "로그아웃하면 이 계정으로 다시 들어올 수 없어요.\n\n" +
+      "· 다시 쓰려면 새로 가입하고 선생님 승인을 다시 받아야 해요.\n" +
+      "· 지금까지 낸 답안은 선생님께는 남지만, 새 계정에서는 보이지 않아요.\n" +
+      "· 이 기기에 임시 저장된 작성 중 내용도 지워져요.\n\n" +
+      "학교 공용 컴퓨터라서 다음 사람이 내 계정을 쓰지 않게 하려는 경우에만 로그아웃하세요.\n정말 로그아웃할까요?"
+    : "로그아웃할까요?";
+  if (!confirm(msg)) return;
+  await busy(btn, async () => {
+    try {
+      if (anon) clearAllDrafts();
+      await api.signOut();
+      invalidate(""); // 다른 사람이 이어서 쓸 때 이전 사람의 목록·답안이 보이지 않게
+      state.profile = null;
+      location.hash = "";
+    } catch (e) {
+      toast(friendlyError(e, "signOut"), "error");
+    }
+  });
 }
 
 async function loadProfileAndRoute() {
@@ -728,16 +767,72 @@ async function renderEditorial(eid) {
         </div>
       </section>`
       }
-    </div>`;
+    </div>
+    <section id="aiBox" class="ai-box" hidden></section>`;
 
   renderBody();
   wireProtection();
   loadSetLinks(editorial);
+  renderAiBox();
   if (readingOnly) return;
   renderHlList();
   fillFields();
   wireEditorial();
   showStep(state.view.step);
+}
+
+/* ───────── AI 분석 (선생님이 올림) ───────── */
+
+/**
+ * 답을 제출했거나 마감이 지나면 'AI 분석 보기'를 보여준다. 그 전에는 자물쇠 안내만.
+ * 실제 내용은 누를 때 한 번 읽는다(읽기 1회, 기억해 두고 다시 쓰기). 서버 규칙도 같은 조건으로 막는다.
+ */
+function renderAiBox() {
+  const v = state.view;
+  const box = $("#aiBox");
+  if (!box || !v?.editorial?.hasAnalysis) return;
+  const e = v.editorial;
+  const pastDue = !!(e.dueAt && e.dueAt.getTime() <= Date.now());
+  const canSee = !!v.submission || pastDue;
+  box.hidden = false;
+  if (!canSee) {
+    // 제출할 수 있는 학생에게만 안내. 마감도 없고 제출도 못 하는 학생에게는 볼 방법이 없으니 숨긴다
+    if (v.activity && !v.closed) box.innerHTML = `<p class="ai-lock">🔒 <b>AI 분석</b> — 답을 제출하면 볼 수 있어요. 먼저 스스로 주장과 근거를 찾아보세요.</p>`;
+    else if (e.dueAt) box.innerHTML = `<p class="ai-lock">🔒 <b>AI 분석</b> — 마감(${esc(fmtDate(e.dueAt))}) 뒤에 볼 수 있어요.</p>`;
+    else box.hidden = true;
+    return;
+  }
+  box.innerHTML = `
+    <div class="ai-head"><h2>AI 분석</h2><button class="btn small" id="aiToggle" aria-expanded="false">AI 분석 보기</button></div>
+    <div id="aiBody" hidden></div>`;
+  $("#aiToggle").onclick = async (ev) => {
+    const btn = ev.currentTarget;
+    const body = $("#aiBody");
+    if (!body.hidden) {
+      body.hidden = true;
+      btn.textContent = "AI 분석 보기";
+      btn.setAttribute("aria-expanded", "false");
+      return;
+    }
+    const token = state.routeToken;
+    await busy(btn, async () => {
+      let text;
+      try {
+        text = await cached(`an:${v.eid}`, () => api.getAnalysis(v.eid));
+      } catch (er) {
+        if (token === state.routeToken) toast(friendlyError(er, "getAnalysis"), "error");
+        return;
+      }
+      if (token !== state.routeToken) return;
+      body.innerHTML = text
+        ? `<p class="muted small">선생님이 올린 AI 분석이에요. 정답이 아니라 <b>하나의 해석</b>이니, 내가 찾은 주장·근거와 비교해 보세요. 다른 점이 있다면 왜 다른지 생각해 보는 것도 좋아요.</p>
+           <div class="md">${mdToHtml(text)}</div>`
+        : `<p class="muted">아직 준비 중이에요.</p>`;
+      body.hidden = false;
+      btn.textContent = "접기";
+      btn.setAttribute("aria-expanded", "true");
+    });
+  };
 }
 
 function sourceCardHtml(e) {
@@ -1069,9 +1164,10 @@ async function submit() {
     v.submission = { ...(v.submission || {}), ...a, submittedAt: new Date() };
   }
   put(`sub:${v.eid}`, v.submission); // 목록의 '제출함' 표시가 바로 반영되게
+  renderAiBox(); // 제출했으니 AI 분석을 열 수 있다
   $("#submitBtn").textContent = "다시 제출하기";
   $("#saveState").textContent = "제출 완료. 마감 전까지 고쳐서 다시 제출할 수 있어요.";
-  toast("제출했어요! 이제 친구들의 생각을 볼 수 있어요.", "ok");
+  toast(v.editorial.hasAnalysis ? "제출했어요! 이제 친구들의 생각과 맨 아래 AI 분석을 볼 수 있어요." : "제출했어요! 이제 친구들의 생각을 볼 수 있어요.", "ok");
   showStep(5);
 }
 

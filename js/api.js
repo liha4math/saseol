@@ -300,7 +300,45 @@ export async function updateEditorial(id, d) {
 
 export async function deleteEditorial(id) {
   need();
-  await deleteDoc(doc(db, "editorials", id));
+  // AI 분석·초안도 함께 지운다 (없으면 아무 일 없음)
+  const b = writeBatch(db);
+  b.delete(doc(db, "editorials", id, "analysis", "main"));
+  b.delete(doc(db, "analysisDrafts", id));
+  b.delete(doc(db, "editorials", id));
+  await b.commit();
+}
+
+/* ───────── AI 분석 ───────── */
+
+/** 올린 AI 분석. 학생은 제출한 뒤나 마감 뒤에만 읽을 수 있다(규칙). 없으면 null */
+export async function getAnalysis(eid) {
+  need();
+  const s = await getDoc(doc(db, "editorials", eid, "analysis", "main"));
+  return s.exists() ? s.data().text : null;
+}
+
+/** AI 분석 저장. 빈 글이면 지운다. 사설의 hasAnalysis 표시를 함께 바꾼다(학생 화면이 읽기 전에 있는지 알 수 있게). */
+export async function saveAnalysis(eid, text) {
+  need();
+  const b = writeBatch(db);
+  const ref = doc(db, "editorials", eid, "analysis", "main");
+  if (text) b.set(ref, { text, updatedAt: serverTimestamp() });
+  else b.delete(ref);
+  b.update(doc(db, "editorials", eid), { hasAnalysis: !!text, updatedAt: serverTimestamp() });
+  await b.commit();
+}
+
+/** Gemini 초안 상태 (교사 전용). 없으면 null */
+export async function getAnalysisDraft(eid) {
+  need();
+  const s = await getDoc(doc(db, "analysisDrafts", eid));
+  return s.exists() ? plain(s) : null;
+}
+
+/** Gemini 초안 요청. 1시간마다 도는 수집기가 초안을 채운다. */
+export async function requestAnalysisDraft(eid) {
+  need();
+  await setDoc(doc(db, "analysisDrafts", eid), { status: "requested", requestedAt: serverTimestamp() }, { merge: true });
 }
 
 export async function countSubmissions(eid) {

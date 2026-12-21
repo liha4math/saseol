@@ -273,6 +273,47 @@ def main():
         t.wait_for_selector("#edTable")
         check("가져온 사설이 보관함 관리 목록에 (비공개)", t.locator("tr", has_text="수업 중 휴대전화, 연구는").locator("text=비공개").count() == 1)
 
+        print("[교사] AI 분석: Gemini 초안 넣기·직접 쓰기·미리보기·저장")
+        eid1 = t.evaluate("""() => Object.entries(JSON.parse(localStorage.getItem('mockdb')).editorials)
+          .find(([, e]) => e.title.startsWith('수업 중 휴대전화 제한'))[0]""")
+        t.evaluate("""(id) => { const db = JSON.parse(localStorage.getItem('mockdb')); db.analysisDrafts = db.analysisDrafts || {};
+          db.analysisDrafts[id] = { status: 'done', draft: '## 중심 주장\\n**초안 주장입니다**', doneAt: new Date().toISOString() };
+          localStorage.setItem('mockdb', JSON.stringify(db)); }""", eid1)
+        t.fill("#tq", "학습권을 위한")
+        r0 = t.evaluate("window.__mockReads")
+        t.locator("tr", has_text="수업 중 휴대전화 제한").locator("[data-edit]").click()
+        t.wait_for_selector("#anDraftState:has-text('초안 준비됨')")
+        reads_log.append(("교사: 사설 수정 화면 열기 (제출 수·AI 분석 초안)", t.evaluate("window.__mockReads") - r0))
+        check("초안 준비됨 + 넣기 버튼", t.is_visible("#anUseDraft"))
+        t.click("#anUseDraft")
+        check("초안이 분석 칸에", "초안 주장입니다" in t.input_value("textarea[name=analysis]"))
+        ANALYSIS = "## 중심 주장\n**휴대전화 제한은 학습권을 지키는 선택이다.**\n\n## 근거\n| 근거 | 내용 | 종류 |\n|---|---|---|\n| ① | 평균 20분 | 통계 |\n\n- <script>alert(1)</script>"
+        t.fill("textarea[name=analysis]", ANALYSIS)
+        t.click("#anPreview")
+        check("미리보기: 표·굵게, 스크립트는 글자로",
+              t.locator("#anPreviewBox th", has_text="근거").count() == 1
+              and t.locator("#anPreviewBox strong").count() == 1
+              and "<script>" in t.inner_text("#anPreviewBox"))
+        t.click("#edForm button[type=submit]")
+        t.wait_for_selector("#edTable")
+        t.wait_for_timeout(300)
+        dbx = t.evaluate("JSON.parse(localStorage.getItem('mockdb'))")
+        check("AI 분석 저장 + 사설에 hasAnalysis", "평균 20분" in dbx["analysis"][eid1]["text"] and dbx["editorials"][eid1]["hasAnalysis"] is True)
+        t.fill("#tq", "학습권을 위한")
+        check("사설 관리에 'AI 분석' 표시", t.locator("tr", has_text="수업 중 휴대전화 제한").locator(".tag.ai").count() == 1)
+        t.fill("#tq", "연구는 무엇을")
+        t.locator("tr", has_text="수업 중 휴대전화, 연구는").locator("[data-edit]").click()
+        t.wait_for_selector("#anDraftState:has-text('초안 없음')")
+        t.click("#anDraftReq")
+        t.wait_for_selector("#anDraftState:has-text('초안 요청됨')")
+        eid2 = t.evaluate("""() => Object.entries(JSON.parse(localStorage.getItem('mockdb')).editorials)
+          .find(([, e]) => e.title.startsWith('수업 중 휴대전화, 연구는'))[0]""")
+        check("Gemini 초안 요청 저장", t.evaluate(f"JSON.parse(localStorage.getItem('mockdb')).analysisDrafts['{eid2}'].status") == "requested")
+        t.click("#back")
+        t.wait_for_selector("#tq")
+        t.fill("#tq", "")
+        t.screenshot(path=f"{SHOTS}/t4_analysis.png")
+
         print("[읽기 횟수] 교사 화면 탭 이동은 다시 읽지 않음")
         r0 = t.evaluate("window.__mockReads")
         t.click("button[data-tab=users]")
@@ -337,6 +378,7 @@ def main():
         check("경고 문구", "수업 목적으로만" in a.inner_text(".copy-warning"))
         check("세트의 다른 글 링크", a.locator("#setLinks .set-link").count() == 1)
         check("친구 생각 단계는 잠김", "locked" in (a.get_attribute(".step[data-step='5']", "class") or ""))
+        check("제출 전 AI 분석은 자물쇠 안내만", "답을 제출하면 볼 수 있어요" in a.inner_text("#aiBox") and a.locator("#aiToggle").count() == 0)
         select_text(a, "학생의 학습권을 지키는 데 꼭 필요하다")
         a.click(".hl-btn.claim")
         check("주장 표시 생성", a.locator("mark.hl.claim").count() == 1)
@@ -387,6 +429,17 @@ def main():
         subs = a.evaluate("Object.keys(JSON.parse(localStorage.getItem('mockdb')).subs).length")
         check("두 번 클릭해도 제출물 1개", subs == 1)
         check("제출 후 임시 저장 안내 사라짐", a.locator("#draftNotice").count() == 0)
+        r0 = a.evaluate("window.__mockReads")
+        a.click("#aiToggle")
+        a.wait_for_selector("#aiBody .md table")
+        reads_log.append(("학생: 제출 뒤 AI 분석 열기", a.evaluate("window.__mockReads") - r0))
+        check("제출 뒤 AI 분석: 표·안내 문구, 스크립트 실행 안 됨",
+              a.locator("#aiBody .md th", has_text="근거").count() == 1 and "하나의 해석" in a.inner_text("#aiBody")
+              and "<script>" in a.inner_text("#aiBody"))
+        a.click("#aiToggle")
+        a.click("#aiToggle")
+        check("다시 열어도 읽기 0건", a.evaluate("window.__mockReads") - r0 == 1)
+        a.screenshot(path=f"{SHOTS}/s2b_analysis.png", full_page=True)
         a.screenshot(path=f"{SHOTS}/s2_peers.png")
 
         print("[학생 B] 제출 전 친구 글 막힘 → 제출 → 댓글")
@@ -396,6 +449,8 @@ def main():
         b.wait_for_selector("#edBody p")
         b.click(".step[data-step='5']")
         check("제출 전 친구 생각 막힘", not b.is_hidden(".panel[data-panel='4']"))
+        denied = b.evaluate(f"import('./js/api.js').then(m => m.getAnalysis('{eid1}')).then(() => 'read', e => e.code)")
+        check("제출 전에는 AI 분석을 직접 읽어도 거부", denied == "permission-denied")
         b.click(".step[data-step='2']")
         b.fill("#f-claim", "휴대전화 제한이 필요하다.")
         b.fill("#f-evidence", "집중 회복에 20분이 걸린다.")
@@ -495,6 +550,19 @@ def main():
         check("마감 안내", a.locator("text=마감된 사설이에요").count() == 1)
         check("마감 후 제출 버튼 잠김", a.is_disabled("#submitBtn"))
         check("마감 후 표시 버튼 숨김", a.is_hidden(".hl-btn.claim"))
+
+        print("[학생 A] 로그아웃 (경고 후)")
+        a.evaluate("localStorage.setItem('saseol-draft:stuA:x', '{}'); localStorage.setItem('saseol-draft:other:x', '{}')")
+        msgs = []
+        a.on("dialog", lambda d: msgs.append(d.message))
+        check("로그아웃 버튼 보임", a.is_visible("#logout"))
+        a.click("#logout")
+        a.wait_for_selector("#start")
+        check("로그아웃 전 경고(다시 들어올 수 없음)", any("다시 들어올 수 없어요" in m for m in msgs))
+        check("로그아웃 뒤 첫 화면·이름 사라짐", "김하늘" not in a.inner_text("#who"))
+        check("내 임시 저장본만 지움",
+              a.evaluate("localStorage.getItem('saseol-draft:stuA:x')") is None
+              and a.evaluate("localStorage.getItem('saseol-draft:other:x')") is not None)
 
         print("[최신 사설 더 보기] 12편씩")
         b.evaluate("""() => { const db = JSON.parse(localStorage.getItem('mockdb'));

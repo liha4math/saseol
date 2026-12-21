@@ -218,3 +218,31 @@ test("연·월·일 나무: 최신이 먼저, 날짜 없는 것은 따로", () =
   assert.deepEqual(t[0].months[0].days[0].items.map((e) => e.title), ["가", "나"]);
   assert.deepEqual(groupTree([]), []);
 });
+
+import { mdToHtml } from "../js/markdown.js";
+
+test("AI 분석 서식: 제목·목록·굵게·표·코드 블록", () => {
+  const h = mdToHtml(
+    "## 중심 주장\n\n**사람 투자**가 우선이다.\n둘째 줄\n\n- 근거 1\n- 근거 2\n\n1. 첫째\n2. 둘째\n\n| 근거 | 내용 |\n|---|---|\n| ① | 영국 243명 |\n| ② |\n\n---\n```\n[전제] → [결론]\n```"
+  );
+  assert.match(h, /<h4>중심 주장<\/h4>/);
+  assert.match(h, /<p><strong>사람 투자<\/strong>가 우선이다\.<br>둘째 줄<\/p>/);
+  assert.match(h, /<ul><li>근거 1<\/li><li>근거 2<\/li><\/ul>/);
+  assert.match(h, /<ol><li>첫째<\/li><li>둘째<\/li><\/ol>/);
+  assert.match(h, /<thead><tr><th>근거<\/th><th>내용<\/th><\/tr><\/thead><tbody><tr><td>①<\/td><td>영국 243명<\/td><\/tr><tr><td>②<\/td><td><\/td><\/tr><\/tbody>/);
+  assert.match(h, /<hr>/);
+  assert.match(h, /<pre>\[전제\] → \[결론\]<\/pre>/);
+  assert.match(mdToHtml("# 큰 제목"), /<h3>큰 제목<\/h3>/);
+});
+
+test("AI 분석 서식: HTML·링크·스크립트는 글자 그대로 (안전)", () => {
+  const h = mdToHtml('<script>alert(1)</script>\n<img src=x onerror="alert(1)">\n[링크](javascript:alert(1))\n**<b>굵게</b>**\n| <i>x</i> |\n|---|\n| "q" |');
+  assert.ok(!/<script|<img|<a |<b>|<i>/.test(h));
+  assert.match(h, /&lt;script&gt;/);
+  assert.match(h, /\[링크\]\(javascript:alert\(1\)\)/);
+  assert.match(h, /<strong>&lt;b&gt;굵게&lt;\/b&gt;<\/strong>/);
+  assert.match(h, /&quot;q&quot;/);
+  assert.equal(mdToHtml(""), "");
+  assert.equal(mdToHtml(null), "");
+  assert.ok(mdToHtml("가".repeat(30000)).length < 21000);
+});

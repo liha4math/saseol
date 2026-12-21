@@ -32,6 +32,17 @@
 - 원문 본문은 저장하지 않음 (요약·번역에 쓰고 버림)
 - 대기열 조회는 단일 필드 `aiTask in [...]` 이라 복합 색인이 필요 없음
 
+### `editorials/{eid}/analysis/main` — AI 분석 (교사가 올림)
+- 필드: text(1~20,000자, 간단한 마크다운), updatedAt
+- 읽기: 교사 / 승인된 학생 중 **이 사설에 답을 제출한 학생**, 또는 **마감이 지난 공개 사설**이면 승인된 학생 모두 (마감이 없는 사설은 제출한 학생만)
+- 쓰기: 교사만 (`main` 문서 하나만, text·updatedAt만)
+- 사설 문서의 `hasAnalysis`(bool, 선택)로 학생 화면이 읽기 전에 분석이 있는지 안다. 저장·삭제할 때 함께 바꾼다(writeBatch)
+
+### `analysisDrafts/{eid}` — Gemini 분석 초안 (교사 전용)
+- 필드: status(`requested`/`done`/`failed`), requestedAt, draft(≤20,000자), draftModel, doneAt, draftCut, aiTries, error
+- 교사: 읽기·삭제, 그리고 `status='requested'`·`requestedAt`만 쓰기(사설이 있을 때). 초안 내용은 수집기(서비스 계정)만 씀
+- 학생은 접근 불가. 교사가 확인·수정해 `analysis/main`에 저장해야 학생에게 보임
+
 ### `meta/archive` — 보관함 색인
 - `months`: `{ "YYYY-MM": 공개 사설 편수 }`, `updatedAt`
 - 교사 화면이 사설 목록을 불러올 때 실제 사설과 비교해 달라졌으면 다시 씀. 학생은 이 문서 1개로 연·월 목록을 그림.

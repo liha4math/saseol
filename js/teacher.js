@@ -19,6 +19,7 @@ import {
   fmtDay,
   fmtMonth,
 } from "./archive.js";
+import { mdToHtml } from "./markdown.js";
 
 const app = $("#app");
 const who = $("#who");
@@ -308,7 +309,7 @@ async function renderEditorials(force = false) {
     const closed = e.dueAt && e.dueAt.getTime() <= now;
     return `<tr>
       <td><span class="tag region-${e.region}">${REGIONS[e.region]}</span></td>
-      <td><b>${esc(e.title)}</b>${e.dateMissing ? ` <span class="tag warn" title="게재일이 없어 등록일 기준으로 놓았어요">게재일?</span>` : ""}<div class="muted small">${esc([e.source, e.author].filter(Boolean).join(" · "))}${
+      <td><b>${esc(e.title)}</b>${e.hasAnalysis ? ` <span class="tag ai" title="학생은 제출 뒤·마감 뒤에 볼 수 있어요">AI 분석</span>` : ""}${e.dateMissing ? ` <span class="tag warn" title="게재일이 없어 등록일 기준으로 놓았어요">게재일?</span>` : ""}<div class="muted small">${esc([e.source, e.author].filter(Boolean).join(" · "))}${
         e.setName ? ` · 세트 「${esc(e.setName)}」` : ""
       }</div></td>
       <td>${e.published ? `<span class="tag ok">공개</span>` : `<span class="tag muted">비공개</span>`}</td>
@@ -461,6 +462,19 @@ function renderEditorialForm(e, prefill = null) {
       <label>원문 병기 <span class="muted small">(선택. 중국어·영어 원문 발췌. 학생은 ‘원문 보기’로 읽기만 해요)</span>
         <textarea name="original" rows="6" maxlength="30000">${esc(src?.original || "")}</textarea>
       </label>
+      <fieldset class="ai-field">
+        <legend>AI 분석 <span class="muted small">(선택. 학생은 <b>답을 제출한 뒤</b>, 또는 <b>마감이 지나면</b> 볼 수 있어요)</span></legend>
+        <div class="ai-tools">
+          <button type="button" class="btn small" id="anDraftReq" ${e ? "" : "disabled"}>Gemini 초안 요청</button>
+          <button type="button" class="btn small" id="anUseDraft" hidden>초안을 아래 칸에 넣기</button>
+          <button type="button" class="btn small ghost" id="anPreview">미리보기</button>
+          <span id="anDraftState" class="muted small">${e ? "불러오는 중…" : "사설을 저장한 뒤에 초안을 요청할 수 있어요."}</span>
+        </div>
+        <textarea name="analysis" rows="10" maxlength="20000" ${e?.hasAnalysis ? "disabled" : ""}
+          placeholder="## 중심 주장&#10;**...**&#10;&#10;## 주장을 받치는 근거&#10;| 근거 | 내용 | 근거의 종류 |&#10;|---|---|---|&#10;| ① | ... | 통계 |"></textarea>
+        <div id="anPreviewBox" class="md md-preview" hidden></div>
+        <p class="muted small">서식: <code>## 제목</code>, <code>- 목록</code>, <code>**굵게**</code>, <code>| 표 |</code>. 채팅에서 받은 분석을 그대로 붙여 넣어도 돼요. 학생에게 보이기 전에 내용을 꼭 확인해 주세요. 칸을 비우고 저장하면 내려가요.</p>
+      </fieldset>
       <fieldset>
         <legend>활동 배정 반 <span class="muted small">(답안 쓰기·친구 글·댓글)</span></legend>
         <div class="chips">
@@ -485,6 +499,7 @@ function renderEditorialForm(e, prefill = null) {
   $("#back").onclick = () => (prefill ? showTab("cands") : renderEditorials());
 
   const form = $("#edForm");
+  const an = wireAnalysisField(form, e);
   // 구분을 바꾸면 원문 언어 기본값도 따라 바꾼다 (직접 고친 값은 그대로)
   let lastRegion = region;
   form.region.onchange = () => {
@@ -549,6 +564,16 @@ function renderEditorialForm(e, prefill = null) {
           state.counts.set(id, 0);
         }
         invalidate(`subs:${id}`);
+        // AI 분석: 바뀐 경우에만 저장 (불러오기에 실패했으면 건드리지 않는다)
+        const anText = an.value();
+        if (anText !== null && anText !== an.original) {
+          try {
+            await api.saveAnalysis(id, anText);
+          } catch (er) {
+            console.error("[saveAnalysis]", er);
+            toast(`사설은 저장했지만 AI 분석은 저장하지 못했어요: ${friendlyError(er, "saveAnalysis")}`, "error");
+          }
+        }
         await refreshOneEditorial(id);
         if (prefill?.cid) {
           try {
@@ -593,6 +618,89 @@ function renderEditorialForm(e, prefill = null) {
       }
     });
   });
+}
+
+/**
+ * 사설 수정 화면의 'AI 분석' 칸: 올린 분석·Gemini 초안을 불러오고(읽기 2회), 초안 요청·넣기·미리보기를 연결한다.
+ * value()는 저장할 글(불러오기 실패 시 null = 건드리지 않음), original은 불러온 글.
+ */
+function wireAnalysisField(form, e) {
+  const ta = form.analysis;
+  const stateEl = $("#anDraftState");
+  const useBtn = $("#anUseDraft");
+  const reqBtn = $("#anDraftReq");
+  const res = { original: "", loaded: !e?.hasAnalysis, value: () => (res.loaded ? ta.value.trim() : null) };
+  let draft = null;
+
+  const showDraft = () => {
+    useBtn.hidden = !(draft?.status === "done" && draft.draft);
+    if (!e) return;
+    const at = (d) => (d ? fmtDate(d instanceof Date ? d : new Date(d)) : "");
+    if (!draft) stateEl.textContent = "초안 없음";
+    else if (draft.status === "requested")
+      stateEl.textContent = `초안 요청됨 (${at(draft.requestedAt)}) — 1시간 안에 채워져요. 나중에 이 화면을 다시 열어 주세요.`;
+    else if (draft.status === "done") stateEl.textContent = `초안 준비됨 (${at(draft.doneAt)}${draft.draftCut ? ", 뒷부분 잘림" : ""})`;
+    else if (draft.status === "failed") stateEl.textContent = `초안을 만들지 못했어요: ${draft.error || "알 수 없는 오류"}. 다시 요청해 보세요.`;
+  };
+
+  if (e) {
+    const token = (form.dataset.anToken = String(Math.random()));
+    Promise.allSettled([e.hasAnalysis ? api.getAnalysis(e.id) : Promise.resolve(""), api.getAnalysisDraft(e.id)]).then(([a, d]) => {
+      if (form.dataset.anToken !== token || !document.body.contains(form)) return;
+      if (a.status === "fulfilled") {
+        res.original = (a.value || "").trim();
+        if (e.hasAnalysis) ta.value = res.original; // 없던 경우엔 그새 쓴 글을 덮지 않는다
+        ta.disabled = false;
+        res.loaded = true;
+      } else {
+        console.error("[getAnalysis]", a.reason);
+        ta.placeholder = "AI 분석을 불러오지 못했어요. 이 칸은 저장할 때 바뀌지 않아요. 새로고침 후 다시 열어 주세요.";
+      }
+      if (d.status === "fulfilled") {
+        draft = d.value;
+        showDraft();
+      } else {
+        console.error("[getAnalysisDraft]", d.reason);
+        stateEl.textContent = "초안 상태를 불러오지 못했어요.";
+      }
+    });
+  }
+
+  reqBtn.onclick = async (ev) => {
+    if (!e) return;
+    const btn = ev.currentTarget;
+    if (draft?.status === "requested") return toast("이미 요청했어요. 1시간 안에 채워져요.");
+    if (!confirm("저장된 본문으로 Gemini 초안을 만들어요. 본문을 고쳤다면 먼저 저장해 주세요. 요청할까요?")) return;
+    await busy(btn, async () => {
+      try {
+        await api.requestAnalysisDraft(e.id);
+        draft = { ...(draft || {}), status: "requested", requestedAt: new Date() };
+        showDraft();
+        toast("초안을 요청했어요. 1시간 안에 채워져요.");
+      } catch (er) {
+        toast(friendlyError(er, "requestAnalysisDraft"), "error");
+      }
+    });
+  };
+
+  useBtn.onclick = () => {
+    if (!res.loaded) return toast("분석 칸을 불러오지 못해 넣을 수 없어요.", "error");
+    if (ta.value.trim() && !confirm("분석 칸에 쓴 내용을 초안으로 바꿀까요?")) return;
+    ta.value = draft.draft;
+    toast("초안을 넣었어요. 확인·수정한 뒤 '저장'을 눌러야 학생에게 보여요.");
+  };
+
+  $("#anPreview").onclick = (ev) => {
+    const box = $("#anPreviewBox");
+    box.hidden = !box.hidden;
+    ev.currentTarget.textContent = box.hidden ? "미리보기" : "미리보기 닫기";
+    if (!box.hidden) box.innerHTML = ta.value.trim() ? mdToHtml(ta.value) : `<p class="muted">내용이 없어요.</p>`;
+  };
+  ta.addEventListener("input", () => {
+    const box = $("#anPreviewBox");
+    if (!box.hidden) box.innerHTML = mdToHtml(ta.value);
+  });
+  return res;
 }
 
 /* ───────── 새 후보 (자동 수집) ───────── */

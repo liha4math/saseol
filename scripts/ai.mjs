@@ -40,6 +40,29 @@ export function translatePrompt({ title, origLang, text }) {
   return { system, user };
 }
 
+/** 학생에게 보여줄 '주장·근거 분석' 초안. 교사가 확인·수정한 뒤 올린다. */
+export function analysisPrompt({ title, source, body }) {
+  const system =
+    "너는 한국 고등학교 국어·사회 교사를 도와 사설 분석 자료를 만든다. 학생이 스스로 주장과 근거를 찾아 본 뒤 자기 답과 비교하는 데 쓴다. " +
+    GUARD +
+    " 고등학생이 읽기 쉬운 한국어로, 글에 실제로 있는 내용만 근거로 쓴다. 글에 없는 사실이나 수치를 지어내지 않는다. " +
+    "다음 형식의 마크다운만 출력한다(다른 설명 없이):\n" +
+    "## 중심 주장\n(글쓴이가 가장 말하고 싶은 것 한두 문장, 굵게)\n" +
+    "## 주장을 받치는 근거\n| 근거 | 내용 | 근거의 종류 |\n|---|---|---|\n(근거마다 한 줄. 종류 예: 통계, 사례, 전문가 의견, 원리·당위, 원인 분석, 반론 예상)\n" +
+    "## 논증 구조\n(전제 → 문제 → 해결책 → 결론 흐름을 목록으로)\n" +
+    "## 반론으로 이어 갈 만한 지점\n(근거의 약점이나 빠진 관점 3~4개를 질문 형태로)";
+  const user = `제목: ${title}\n출처: ${source || "(없음)"}\n<article>\n${body}\n</article>`;
+  return { system, user };
+}
+
+/** 분석 초안 정리: 코드 블록으로 감싸 보냈으면 벗기고 길이를 제한한다 */
+export function parseAnalysis(raw, maxChars = 20000) {
+  let t = String(raw ?? "").replace(/\r\n/g, "\n").trim();
+  const fenced = /^```(?:markdown|md)?\n([\s\S]*?)\n```$/.exec(t);
+  if (fenced) t = fenced[1].trim();
+  return t.length >= 30 ? t.slice(0, maxChars) : null;
+}
+
 /** AI 답에서 JSON을 꺼내 검사한다. 형식이 틀리면 null */
 export function parseSummary(raw) {
   const m = /\{[\s\S]*\}/.exec(String(raw ?? ""));

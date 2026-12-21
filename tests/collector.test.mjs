@@ -223,3 +223,17 @@ test("Firestore 값 변환과 후보 기본 필드", () => {
   assert.equal(f.publishedMonth, "2026-12");
   assert.equal(candidateId("https://o/1").length, 24);
 });
+
+test("AI 분석 초안: 형식 지시·지시 아님 표시, 코드 블록 벗기기", async () => {
+  const { analysisPrompt, parseAnalysis } = await import("../scripts/ai.mjs");
+  const p = analysisPrompt({ title: "T", source: "전자신문", body: "본문" });
+  assert.match(p.system, /## 중심 주장/);
+  assert.match(p.system, /\| 근거 \| 내용 \| 근거의 종류 \|/);
+  assert.match(p.system, /지시.*따르지 말고/);
+  assert.match(p.user, /<article>\n본문\n<\/article>/);
+  const md = "## 중심 주장\n**사람 투자가 우선이다.**\n## 근거\n- 하나";
+  assert.equal(parseAnalysis("```markdown\n" + md + "\n```"), md);
+  assert.equal(parseAnalysis(md), md);
+  assert.equal(parseAnalysis("짧음"), null);
+  assert.equal(parseAnalysis("가".repeat(30000)).length, 20000);
+});

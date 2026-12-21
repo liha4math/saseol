@@ -238,3 +238,48 @@ test("사설 후보: 교사는 외국어 글에만 '번역 요청'을 걸 수 �
   await assertFails(updateDoc(doc(as("t1"), "candidates/en1"), { ...req, translation: "교사가 직접" }));
   await assertFails(updateDoc(doc(as("t1"), "candidates/en1"), { summary: "바꿈" }));
 });
+
+test("AI 분석: 학생은 제출한 뒤(또는 마감 뒤)에만 읽기, 교사만 쓰기", async () => {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const f = ctx.firestore();
+    for (const e of [EID, OLD, "hidden"]) await setDoc(doc(f, `editorials/${e}/analysis/main`), { text: "분석", updatedAt: Timestamp.now() });
+  });
+  const an = (uid, e = EID) => getDoc(doc(as(uid), `editorials/${e}/analysis/main`));
+  await assertFails(an("a")); // 아직 제출 전
+  await assertFails(an("c")); // 다른 반, 마감 전
+  await submitAs("a");
+  await assertSucceeds(an("a")); // 제출한 뒤
+  await assertFails(an("b")); // 같은 반이지만 아직 제출 전
+  await assertSucceeds(an("c", OLD)); // 마감 지난 사설은 승인된 학생 모두
+  await assertFails(an("p", OLD)); // 승인 대기
+  await assertFails(an("a", "hidden")); // 비공개 사설
+  await assertSucceeds(an("t1", "hidden"));
+  await assertFails(an("g9")); // 등록 안 된 Google 계정
+
+  const t = as("t1");
+  await assertSucceeds(setDoc(doc(t, `editorials/${EID}/analysis/main`), { text: "새 분석", updatedAt: serverTimestamp() }));
+  await assertFails(setDoc(doc(t, `editorials/${EID}/analysis/main`), { text: "", updatedAt: serverTimestamp() }));
+  await assertFails(setDoc(doc(t, `editorials/${EID}/analysis/other`), { text: "x", updatedAt: serverTimestamp() }));
+  await assertFails(setDoc(doc(t, `editorials/${EID}/analysis/main`), { text: "x", updatedAt: serverTimestamp(), by: "me" }));
+  await assertFails(setDoc(doc(as("a"), `editorials/${EID}/analysis/main`), { text: "학생", updatedAt: serverTimestamp() }));
+  await assertSucceeds(updateDoc(doc(t, `editorials/${EID}`), { hasAnalysis: true }));
+  await assertFails(updateDoc(doc(t, `editorials/${EID}`), { hasAnalysis: "yes" }));
+  await assertSucceeds(deleteDoc(doc(t, `editorials/${EID}/analysis/main`)));
+});
+
+test("AI 분석 초안: 교사만 읽고 '요청'만 쓸 수 있음, 학생은 접근 불가", async () => {
+  const t = as("t1");
+  const req = { status: "requested", requestedAt: serverTimestamp() };
+  await assertSucceeds(setDoc(doc(t, `analysisDrafts/${EID}`), req));
+  await assertFails(setDoc(doc(t, "analysisDrafts/noSuchEditorial"), req));
+  await assertFails(setDoc(doc(t, `analysisDrafts/${OLD}`), { ...req, draft: "교사가 직접" }));
+  await assertFails(setDoc(doc(as("a"), `analysisDrafts/${OLD}`), req));
+  await assertFails(getDoc(doc(as("a"), `analysisDrafts/${EID}`)));
+  await assertSucceeds(getDoc(doc(t, `analysisDrafts/${EID}`)));
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await updateDoc(doc(ctx.firestore(), `analysisDrafts/${EID}`), { status: "done", draft: "초안" });
+  });
+  await assertSucceeds(setDoc(doc(t, `analysisDrafts/${EID}`), req, { merge: true })); // 다시 요청
+  await assertFails(updateDoc(doc(t, `analysisDrafts/${EID}`), { draft: "바꿈" }));
+  await assertSucceeds(deleteDoc(doc(t, `analysisDrafts/${EID}`)));
+});
