@@ -246,3 +246,16 @@ test("AI 분석 초안: 형식 지시·지시 아님 표시, 코드 블록 벗�
   assert.equal(parseAnalysis("짧음"), null);
   assert.equal(parseAnalysis("가".repeat(30000)).length, 20000);
 });
+
+test("Gemini 모델 순서와 붐빔 판단: 붐비면 다음 flash 모델로", async () => {
+  const { rankModels, isBusyError } = await import("../scripts/ai.mjs");
+  const names = ["models/gemini-2.5-flash", "models/gemini-3.8-flash", "models/gemini-3.7-flash", "models/gemini-3.8-flash-lite", "models/gemini-3.5-flash"];
+  assert.deepEqual(rankModels(names), ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash"]);
+  assert.deepEqual(rankModels(names, "gemini-3.7-flash"), ["gemini-3.7-flash", "gemini-3.8-flash", "gemini-3.5-flash"]);
+  assert.deepEqual(rankModels([], "gemini-2.5-flash"), ["gemini-2.5-flash"]);
+  assert.deepEqual(rankModels([]), []);
+  assert.equal(isBusyError(new Error("Gemini API HTTP 503: high demand")), true);
+  assert.equal(isBusyError(new Error("Gemini API HTTP 429: quota")), true);
+  assert.equal(isBusyError(new Error("Gemini API HTTP 400: bad request")), false);
+  assert.equal(isBusyError(new Error("Gemini 응답이 비어 있음")), false);
+});

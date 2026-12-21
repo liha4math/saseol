@@ -140,6 +140,24 @@ export function parseTranslation(raw, maxChars = 30000) {
   return { titleKo: head.slice(0, 200), translation: body.slice(0, maxChars), cut: body.length > maxChars };
 }
 
+/**
+ * 시도할 모델 순서: 지정값 → 최신 flash부터. 한 모델이 붐비면(503 등) 다음 모델로 넘어간다.
+ */
+export function rankModels(names, prefer = "", max = 3) {
+  const flash = [];
+  let rest = names.slice();
+  for (let m = pickModel(rest); m; m = pickModel(rest)) {
+    flash.push(m);
+    rest = rest.filter((n) => String(n).replace(/^models\//, "") !== m);
+  }
+  return [...new Set([prefer, ...flash].filter(Boolean))].slice(0, max);
+}
+
+/** 잠시 붐비거나 한도에 걸린 오류인가 (다른 모델로 다시 해 볼 만한가) */
+export function isBusyError(e) {
+  return /HTTP (429|500|502|503|504)\b/.test(String(e?.message || e));
+}
+
 /** 모델 이름 목록에서 쓸 모델을 고른다: 지정값 > 가장 최신 'gemini-N.M-flash' (preview·lite 제외) */
 export function pickModel(names, prefer = "") {
   if (prefer) return prefer;

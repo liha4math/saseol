@@ -22,7 +22,7 @@
 import { createSign, createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { SOURCES, recentOnly, extractArticleText, unreadableUrl } from "./sources.mjs";
-import { summaryPrompt, translatePrompt, analysisPrompt, parseAnalysis, parseSummary, parseTranslation, callGemini, listModels, pickModel } from "./ai.mjs";
+import { summaryPrompt, translatePrompt, analysisPrompt, parseAnalysis, parseSummary, parseTranslation, callGemini, listModels, rankModels, isBusyError } from "./ai.mjs";
 
 const MODE = ["work", "backfill"].includes(process.env.MODE) ? process.env.MODE : "collect";
 const DRY = process.env.DRY_RUN === "1";
@@ -246,21 +246,46 @@ function readable(art) {
   return art.text.length >= MIN_BODY;
 }
 
-/** 이번 실행에서 쓸 Gemini 모델 (한 번만 고른다) */
-let chosenModel = null;
-async function aiModel() {
-  if (!chosenModel) {
-    chosenModel = (async () => {
-      const m = pickModel(process.env.GEMINI_MODEL ? [] : await listModels({ key: AI_KEY }), process.env.GEMINI_MODEL || "");
-      if (!m) throw new Error("쓸 수 있는 Gemini flash 모델을 찾지 못함 (GEMINI_MODEL로 지정하세요)");
-      console.log(`Gemini 모델: ${m}`);
-      return m;
+/** 이번 실행에서 시도할 Gemini 모델 순서 (한 번만 정한다) */
+let modelList = null;
+async function aiModels() {
+  if (!modelList) {
+    modelList = (async () => {
+      const prefer = process.env.GEMINI_MODEL || "";
+      // 지정 모델이 있어도 목록을 받아 두어, 붐빌 때 다른 flash 모델로 넘어갈 수 있게 한다
+      let names = [];
+      try {
+        names = await listModels({ key: AI_KEY });
+      } catch (e) {
+        if (!prefer) throw e;
+        console.log(`모델 목록을 받지 못해 지정 모델만 씀: ${short(e)}`);
+      }
+      const list = rankModels(names, prefer);
+      if (!list.length) throw new Error("쓸 수 있는 Gemini flash 모델을 찾지 못함 (GEMINI_MODEL로 지정하세요)");
+      console.log(`Gemini 모델 순서: ${list.join(" → ")}`);
+      return list;
     })().catch((e) => {
-      chosenModel = null; // 다음 글에서 다시 시도
+      modelList = null; // 다음 글에서 다시 시도
       throw e;
     });
   }
-  return chosenModel;
+  return modelList;
+}
+
+/** 모델 순서대로 시도한다. 붐빔(503)·한도(429) 같은 일시 오류면 다음 모델로, 그 밖의 오류는 바로 던진다. */
+async function gen(opts) {
+  const models = await aiModels();
+  let last;
+  for (const model of models) {
+    try {
+      return { r: await callGemini({ key: AI_KEY, model, ...opts }), model };
+    } catch (e) {
+      last = e;
+      if (!isBusyError(e)) throw e;
+      console.log(`    (${model} 붐빔·한도 → 다음 모델)`);
+    }
+  }
+  throw last;
 }
 
 /** 요약. 성공하면 저장할 필드, 본문이 없으면 note만. 일시 오류는 throw */
@@ -270,8 +295,7 @@ async function summarize(meta, art) {
     return { summaryNote: art.why || "본문을 읽지 못해 요약하지 못했어요" };
   }
   const p = summaryPrompt({ title: meta.title, origLang: meta.origLang, sourceName: meta.sourceName, text: art.text, description: art.description });
-  const model = await aiModel();
-  const r = await callGemini({ key: AI_KEY, model, ...p, maxTokens: 8192, json: true, timeoutMs: 120000 });
+  const { r, model } = await gen({ ...p, maxTokens: 8192, json: true, timeoutMs: 120000 });
   const s = parseSummary(r.text);
   if (!s) throw new Error("요약 형식이 맞지 않음");
   if (!s.readable) return { summaryNote: "본문을 거의 읽지 못했어요 (원문을 열어 확인)" };
@@ -280,8 +304,7 @@ async function summarize(meta, art) {
 
 async function translate(meta, art) {
   const p = translatePrompt({ title: meta.title, origLang: meta.origLang, text: art.text });
-  const model = await aiModel();
-  const r = await callGemini({ key: AI_KEY, model, ...p, maxTokens: 32768, timeoutMs: 300000 });
+  const { r, model } = await gen({ ...p, maxTokens: 32768, timeoutMs: 300000 });
   const t = parseTranslation(r.text);
   if (!t) throw new Error("번역 결과가 비어 있음");
   return { translation: t.translation, translationCut: t.cut || r.truncated, translationModel: model, translatedAt: new Date(), ...(meta.titleKo ? {} : { titleKo: t.titleKo }) };
@@ -426,12 +449,11 @@ async function analysisDrafts(store) {
     let set;
     let remove = ["aiTries", "error"];
     try {
-      const model = await aiModel();
       // 학생이 읽는 본문(교사가 올린 글)을 분석한다
       const e = await store.get(`editorials/${j.id}`);
       if (!e) throw Object.assign(new Error("사설이 없어요 (삭제됨)"), { final: true });
       const p = analysisPrompt({ title: e.title, source: e.source, body: e.body });
-      const r = await callGemini({ key: AI_KEY, model, ...p, maxTokens: 16384, timeoutMs: 240000 });
+      const { r, model } = await gen({ ...p, maxTokens: 16384, timeoutMs: 240000 });
       const draft = parseAnalysis(r.text);
       if (!draft) throw new Error("분석 결과가 비어 있음");
       set = { status: "done", draft, draftModel: model, doneAt: new Date(), draftCut: r.truncated };

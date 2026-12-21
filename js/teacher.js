@@ -471,7 +471,7 @@ function renderEditorialForm(e, prefill = null) {
           <span id="anDraftState" class="muted small">${e ? "불러오는 중…" : "사설을 저장한 뒤에 초안을 요청할 수 있어요."}</span>
         </div>
         <textarea name="analysis" rows="10" maxlength="20000" ${e?.hasAnalysis ? "disabled" : ""}
-          placeholder="## 중심 주장&#10;**...**&#10;&#10;## 주장을 받치는 근거&#10;| 근거 | 내용 | 근거의 종류 |&#10;|---|---|---|&#10;| ① | ... | 통계 |"></textarea>
+          placeholder="(비어 있음 — 아직 올린 분석이 없어요. 여기에 붙여 넣고 저장하세요.)&#10;&#10;예시)&#10;## 중심 주장&#10;**...**&#10;&#10;## 주장을 받치는 근거&#10;| 근거 | 내용 | 근거의 종류 |&#10;|---|---|---|&#10;| ① | ... | 통계 |"></textarea>
         <div id="anPreviewBox" class="md md-preview" hidden></div>
         <p class="muted small">서식: <code>## 제목</code>, <code>- 목록</code>, <code>**굵게**</code>, <code>| 표 |</code>. 채팅에서 받은 분석을 그대로 붙여 넣어도 돼요. 학생에게 보이기 전에 내용을 꼭 확인해 주세요. 칸을 비우고 저장하면 내려가요.</p>
       </fieldset>

@@ -169,3 +169,15 @@
 - 변경 파일: js/markdown.js(표 칸에 data-label), css/style.css(600px 이하에서 표를 항목별 카드로, 그림은 줄바꿈), tests/unit.test.mjs, tests/ui_test.py
 - 확인한 것: `npm test` → 42/42, `python3 tests/ui_test.py` → 116/116 (휴대폰에서 AI 분석 표·그림이 화면 밖으로 넘치지 않음, 표 머리 숨기고 칸 이름 표시), 학생용 분석 전체를 390px 폭으로 그려 눈으로 확인
 - 남은 위험: 논증 구조 그림의 긴 줄은 휴대폰에서 줄바꿈되어 들여쓰기 정렬이 조금 흐트러짐(내용은 모두 보임)
+
+## 2026-12-21 — Gemini 붐빔(503) 때 다른 모델로, 분석 칸 빈 상태 표시
+
+**시작**
+- Tier: 2
+- 목표: 실제 실행(run 50755033538)에서 gemini-3.8-flash가 503(수요 과다)으로 분석 초안 실패 → 다른 flash 모델로 넘어가게. 교사가 분석 칸의 회색 예시를 저장된 내용으로 착각한 문제 해결
+
+**완료**
+- 변경 파일: scripts/ai.mjs(rankModels, isBusyError), scripts/collect.mjs(gen: 429·5xx면 다음 모델, 최대 3개), js/teacher.js(빈 칸 안내 문구), tests/collector.test.mjs
+- 확인한 것: `npm test` → 43/43, `python3 tests/ui_test.py` → 116/116, 가짜 네트워크에서 첫 모델 503 → 둘째 모델로 초안 완료
+- 실제 확인: 사용자 GEMINI_API_KEY 등록됨(gemini-3.8-flash 선택, 12/21 06:44 KST 실행에서 번역 2건 완료)
+- 남은 위험: GitHub 매시 일정이 자주 건너뛰어짐(10시간에 4번 실행) → '1시간 안에'가 늦어질 수 있음
