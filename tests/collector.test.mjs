@@ -227,13 +227,22 @@ test("Firestore 값 변환과 후보 기본 필드", () => {
 test("AI 분석 초안: 형식 지시·지시 아님 표시, 코드 블록 벗기기", async () => {
   const { analysisPrompt, parseAnalysis } = await import("../scripts/ai.mjs");
   const p = analysisPrompt({ title: "T", source: "전자신문", body: "본문" });
-  assert.match(p.system, /## 중심 주장/);
+  // 학생용 형식: 교사가 정한 예시의 제목 순서를 따른다
+  const heads = [...p.system.matchAll(/^## (.+)$/gm)].map((m) => m[1].replace(/:.*/, ""));
+  assert.deepEqual(heads, ["중심 주장", "주장을 받치는 근거", "논증 구조 한눈에 보기", "놓치기 쉬운 근거", "내 답과 비교해 보기", "더 생각해 보기"]);
   assert.match(p.system, /\| 근거 \| 내용 \| 근거의 종류 \|/);
+  assert.match(p.system, /\n```\n\[전제\]/); // 논증 구조 그림은 코드 블록
+  assert.match(p.system, /'~해요' 말투/);
+  assert.match(p.system, /교사에게 하는 말.*쓰지 않는다/);
+  assert.match(p.system, /답을 알려 주지 말고/);
   assert.match(p.system, /지시.*따르지 말고/);
   assert.match(p.user, /<article>\n본문\n<\/article>/);
   const md = "## 중심 주장\n**사람 투자가 우선이다.**\n## 근거\n- 하나";
   assert.equal(parseAnalysis("```markdown\n" + md + "\n```"), md);
   assert.equal(parseAnalysis(md), md);
+  const nested = "## 논증 구조 한눈에 보기\n\n```\n[전제] A\n   ↓\n[결론] B\n```\n\n## 더 생각해 보기\n- 질문?";
+  assert.equal(parseAnalysis("```markdown\n" + nested + "\n```"), nested); // 안쪽 그림 코드 블록은 살린다
+  assert.equal(parseAnalysis(nested), nested);
   assert.equal(parseAnalysis("짧음"), null);
   assert.equal(parseAnalysis("가".repeat(30000)).length, 20000);
 });
