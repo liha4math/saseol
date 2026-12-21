@@ -360,3 +360,18 @@ tr.dim td { color: #9aa1a9; }
 .md th, .md td { border: 1px solid var(--line); padding: 0.4rem 0.55rem; text-align: left; vertical-align: top; }
 .md th { background: #f6f7f9; }
 .md-preview { border: 1px dashed var(--line); border-radius: 10px; padding: 0.8rem 1rem; background: #fff; }
+
+/* 휴대폰: AI 분석 표는 항목별 카드로 쌓고(옆으로 밀지 않게), 논증 구조 그림은 줄바꿈 */
+@media (max-width: 600px) {
+  .md-table { overflow-x: visible; }
+  .md table { min-width: 0; border: 0; }
+  .md thead { display: none; }
+  .md table, .md tbody, .md tr, .md td { display: block; width: 100%; }
+  .md tr { border: 1px solid var(--line); border-radius: 10px; margin: 0 0 0.6rem; padding: 0.35rem 0.7rem; background: #fff; }
+  .md td { border: 0; padding: 0.3rem 0; }
+  .md td + td { border-top: 1px dashed var(--line); }
+  .md td::before { content: attr(data-label); display: block; font-size: 0.78rem; font-weight: 700; color: var(--ink-2); margin-bottom: 0.1rem; }
+  .md td:first-child { font-weight: 700; }
+  .md td:first-child::before { display: none; }
+  .md pre { white-space: pre-wrap; font-size: 0.82rem; line-height: 1.6; }
+}

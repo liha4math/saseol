@@ -229,7 +229,8 @@ test("AI 분석 서식: 제목·목록·굵게·표·코드 블록", () => {
   assert.match(h, /<p><strong>사람 투자<\/strong>가 우선이다\.<br>둘째 줄<\/p>/);
   assert.match(h, /<ul><li>근거 1<\/li><li>근거 2<\/li><\/ul>/);
   assert.match(h, /<ol><li>첫째<\/li><li>둘째<\/li><\/ol>/);
-  assert.match(h, /<thead><tr><th>근거<\/th><th>내용<\/th><\/tr><\/thead><tbody><tr><td>①<\/td><td>영국 243명<\/td><\/tr><tr><td>②<\/td><td><\/td><\/tr><\/tbody>/);
+  assert.match(h, /<thead><tr><th>근거<\/th><th>내용<\/th><\/tr><\/thead><tbody><tr><td data-label="근거">①<\/td><td data-label="내용">영국 243명<\/td><\/tr><tr><td data-label="근거">②<\/td><td data-label="내용"><\/td><\/tr><\/tbody>/);
+  assert.match(mdToHtml('| **종류** | a"b |\n|---|---|\n| x | y |'), /data-label="종류">x<\/td><td data-label="a&quot;b">y/); // 칸 이름은 서식 빼고 이스케이프
   assert.match(h, /<hr>/);
   assert.match(h, /<pre>\[전제\] → \[결론\]<\/pre>/);
   assert.match(mdToHtml("# 큰 제목"), /<h3>큰 제목<\/h3>/);

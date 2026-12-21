@@ -11,6 +11,9 @@ function inline(text) {
     .replace(/\*\*([^*]+?)\*\*/g, "<strong>$1</strong>");
 }
 
+// 휴대폰에서 표를 항목별 카드로 쌓을 때 칸 이름으로 쓴다 (서식 기호는 뺀다)
+const plainLabel = (h) => String(h).replace(/\*\*|`/g, "").trim();
+
 const isTableRow = (l) => /^\s*\|.*\|\s*$/.test(l);
 const isTableSep = (l) => /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(l);
 const cells = (l) =>
@@ -51,7 +54,7 @@ export function mdToHtml(src, { maxChars = 20000 } = {}) {
       i--;
       out.push(
         `<div class="md-table"><table><thead><tr>${head.map((c) => `<th>${inline(c)}</th>`).join("")}</tr></thead><tbody>${rows
-          .map((r) => `<tr>${head.map((_, k) => `<td>${inline(r[k] ?? "")}</td>`).join("")}</tr>`)
+          .map((r) => `<tr>${head.map((h, k) => `<td data-label="${esc(plainLabel(h))}">${inline(r[k] ?? "")}</td>`).join("")}</tr>`)
           .join("")}</tbody></table></div>`
       );
       continue;

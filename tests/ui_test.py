@@ -600,6 +600,15 @@ def main():
         wide = mp.evaluate("""() => document.documentElement.scrollWidth > window.innerWidth + 1
             || [...document.querySelectorAll('.paper, .work, .hl-toolbar, #edBody')].some(el => el.getBoundingClientRect().right > window.innerWidth + 1)""")
         check("휴대폰에서 가로 스크롤·잘림 없음", not wide)
+        mp.click("#aiToggle")
+        mp.wait_for_selector("#aiBody .md table")
+        mp.locator("#aiBox").scroll_into_view_if_needed()
+        mp.screenshot(path=f"{SHOTS}/m2_analysis.png", full_page=True)
+        ai_wide = mp.evaluate("""() => document.documentElement.scrollWidth > window.innerWidth + 1
+            || [...document.querySelectorAll('#aiBox td, #aiBox pre')].some(el => el.getBoundingClientRect().right > window.innerWidth + 1 || el.scrollWidth > el.clientWidth + 1)""")
+        check("휴대폰: AI 분석 표·그림이 옆으로 넘치지 않음", not ai_wide)
+        check("휴대폰: 표는 칸 이름이 붙은 카드로", mp.evaluate("getComputedStyle(document.querySelector('#aiBox thead')).display") == "none"
+              and mp.evaluate("getComputedStyle(document.querySelector('#aiBox td:nth-child(2)'), '::before').content").strip('"') == "내용")
         mp.locator(".work").scroll_into_view_if_needed()
         mp.screenshot(path=f"{SHOTS}/m2_work.png", full_page=False)
 
